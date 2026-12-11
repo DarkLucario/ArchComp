@@ -1,0 +1,8 @@
+[package]
+name = "zstd"
+version = "0.14.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ArchBox's pure Rust ruzstd adapter for sevenz-rust2; no C code"
+[dependencies]
+ruzstd = "0.9"

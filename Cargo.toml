@@ -1,0 +1,24 @@
+[package]
+name = "rom-compressor"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
+sha1 = "0.11"
+ruzstd = "0.9"
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "encoder"] }
+tempfile = "3.27"
+zopfli = { version = "0.8", default-features = false, features = ["std"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+sevenz-rust2 = { path = "vendor/sevenz-rust2", default-features = false, features = ["compress"] }
+
+[[bin]]
+name = "rom-compressor-cli"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

@@ -1,0 +1,7 @@
+/target/
+/build/
+/*.apk
+/release/*
+!/release/AutoComp-0.4.0-release.apk
+__pycache__/
+*.py[cod]

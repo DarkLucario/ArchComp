@@ -1,0 +1,14 @@
+[package]
+name = "fastlzma2-core-rust"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+fastlzma2-rust = { path = "../fastlzma2-rust" }
+
+[workspace]
+
+[dev-dependencies]
+lzma-rust2 = "0.25"
