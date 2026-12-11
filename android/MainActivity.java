@@ -1,20 +1,26 @@
 package com.romcomp.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.ContentResolver;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -22,7 +28,6 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -38,8 +43,25 @@ import java.util.TreeMap;
 public final class MainActivity extends Activity {
     static { System.loadLibrary("rom_compressor"); }
 
-    static native String encodeRom(String format, String input, String output);
+    interface CompressionProgress {
+        void onProgress(int pass, int passes, long done, long total);
+    }
+
+    static final int PROGRESS_MAX = 1000;
+
+    static native String encodeRom(String format, String input, String output, CompressionProgress progress);
     static native String cueFiles(String input);
+
+    static int progressValue(int pass, int passes, long done, long total) {
+        double fraction = total > 0 ? done / (double) total : 1;
+        return (int) Math.min(PROGRESS_MAX - 1, (pass - 1 + fraction) * PROGRESS_MAX / passes);
+    }
+
+    static String compressionStatus(String label, int pass, int passes, long done, long total) {
+        String phase = pass > passes ? "Storing" : total <= 0 ? "Finishing" : "Compressing";
+        return phase + " " + label + " · " + String.format(Locale.getDefault(),
+            "%.1f%%", progressValue(pass, passes, done, total) / 10.0);
+    }
 
     private static final int PICK_FILE = 1;
     private static final int PICK_CUE_FOLDER = 2;
@@ -50,11 +72,50 @@ public final class MainActivity extends Activity {
     private static final int PICK_BG_BATCH_FILES = 7;
     private static final int PICK_BG_BATCH_CUE_FOLDER = 8;
     private static final int PICK_BG_BATCH_OUTPUT = 9;
-    private static final String[] FORMATS = {"cso", "chd-dvd", "chd-cd", "rvz", "zip", "7z"};
-    private static final String[] LABELS = {
-        "PSP ISO → CSO", "DVD ISO → CHD", "CD BIN/CUE → CHD", "GameCube / Wii ISO → RVZ",
-        "ROM or arcade ZIP → ZIP", "Archive ROMs → solid 7z"
-    };
+    private static final int REQUEST_NOTIFICATIONS = 10;
+
+    private enum Conversion {
+        PSP("PSP · ISO → CSO", "cso"),
+        PLAYSTATION("PlayStation 1 · CUE + BIN → CHD", "chd-cd"),
+        PLAYSTATION_2_CD("PlayStation 2 CD · CUE + BIN → CHD", "chd-cd"),
+        PLAYSTATION_2_DVD("PlayStation 2 DVD · ISO → CHD", "chd-dvd"),
+        SEGA_CD("Sega CD · CUE + BIN → CHD", "chd-cd"),
+        SATURN("Sega Saturn · CUE + BIN → CHD", "chd-cd"),
+        GAMECUBE("Nintendo GameCube · ISO → RVZ", "rvz"),
+        WII("Nintendo Wii · ISO → RVZ", "rvz"),
+        ARCADE("Arcade · ROM or ZIP → ZIP", "zip"),
+        CARTRIDGE("Cartridge ROM · ROM or ZIP → ZIP", "zip"),
+        SOLID_ARCHIVE("ROM collection · Files → solid 7z", "7z"),
+        OTHER_CD("Other CD · CUE + BIN → CHD", "chd-cd"),
+        OTHER_DVD("Other DVD · ISO → CHD", "chd-dvd");
+
+        private final String label;
+        final String format;
+
+        Conversion(String label, String format) {
+            this.label = label;
+            this.format = format;
+        }
+
+        @Override public String toString() { return label; }
+
+        static Conversion restore(Bundle state) {
+            String key = state.getString("conversionSelection");
+            if (key != null) {
+                for (Conversion option : values()) {
+                    if (option.name().equals(key)) return option;
+                }
+            }
+            switch (state.getInt("formatSelection", 0)) {
+                case 1: return OTHER_DVD;
+                case 2: return OTHER_CD;
+                case 3: return GAMECUBE;
+                case 4: return ARCADE;
+                case 5: return SOLID_ARCHIVE;
+                default: return PSP;
+            }
+        }
+    }
 
     private Spinner formats;
     private TextView status;
@@ -75,36 +136,64 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(UiStyle.WINDOW);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(28), dp(24), dp(24));
-        content.setBackgroundColor(Color.rgb(20, 26, 32));
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        content.setPadding(dp(20), dp(20), dp(20), dp(20));
+        content.setBackgroundColor(UiStyle.WINDOW);
         scroll.addView(content);
         setContentView(scroll);
 
+        LinearLayout brand = new LinearLayout(this);
+        brand.setGravity(Gravity.CENTER);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(getApplicationInfo().icon);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dp(48), dp(48));
+        iconSize.setMarginEnd(dp(8));
+        brand.addView(logo, iconSize);
         TextView title = new TextView(this);
         title.setText(getApplicationInfo().loadLabel(getPackageManager()));
-        title.setTextSize(30);
-        title.setTextColor(Color.WHITE);
-        content.addView(title);
+        title.setTextSize(24);
+        title.setTextColor(UiStyle.TEXT);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        brand.addView(title);
+        content.addView(brand, controlLayout(0));
+        View divider = new View(this);
+        divider.setBackgroundColor(UiStyle.DIVIDER);
+        content.addView(divider, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
         TextView label = new TextView(this);
-        label.setText("Conversion");
-        label.setPadding(0, dp(24), 0, dp(4));
+        label.setText("Console / format");
+        label.setTextColor(UiStyle.MUTED_TEXT);
+        label.setPadding(0, dp(12), 0, dp(4));
         content.addView(label);
-        formats = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, LABELS);
+        FrameLayout formatControl = new FrameLayout(this);
+        formats = new Spinner(this, Spinner.MODE_DROPDOWN);
+        formats.setMinimumHeight(dp(48));
+        formats.setId(View.generateViewId());
+        label.setLabelFor(formats.getId());
+        ArrayAdapter<Conversion> adapter = new ArrayAdapter<>(
+            this, android.R.layout.simple_spinner_item, Conversion.values());
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         formats.setAdapter(adapter);
-        content.addView(formats);
+        UiStyle.styleSpinner(formats, formatControl);
+        formatControl.addView(formats, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        content.addView(formatControl, controlLayout(0));
         choose = addButton(content, "Choose input", this::chooseInput);
         batch = addButton(content, "Batch compress", this::chooseBatch);
         backgroundBatch = addButton(content, "Background batch", () -> chooseBatch(true));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(PROGRESS_MAX);
         progress.setIndeterminate(true);
-        content.addView(progress);
+        UiStyle.styleProgress(progress);
+        content.addView(progress, controlLayout(8));
         status = new TextView(this);
         status.setPadding(0, dp(12), 0, dp(12));
         status.setTextSize(16);
+        status.setTextColor(UiStyle.MUTED_TEXT);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("Choose a ROM or disc image. Source files stay in place.");
         content.addView(status);
@@ -112,6 +201,7 @@ public final class MainActivity extends Activity {
         discard = addButton(content, "Discard staged output", this::discardPending);
         if (state != null) {
             pickedFormat = state.getString("pickedFormat");
+            formats.setSelection(Conversion.restore(state).ordinal());
             batchFiles = state.getParcelableArrayList("batchFiles");
             batchCueFolder = state.getParcelable("batchCueFolder");
             batchInBackground = state.getBoolean("batchInBackground");
@@ -128,6 +218,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("pickedFormat", pickedFormat);
+        state.putString("conversionSelection", selectedConversion().name());
         state.putParcelableArrayList("batchFiles", batchFiles);
         state.putParcelable("batchCueFolder", batchCueFolder);
         state.putBoolean("batchInBackground", batchInBackground);
@@ -138,14 +229,22 @@ public final class MainActivity extends Activity {
     private Button addButton(LinearLayout parent, String label, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
-        button.setAllCaps(false);
+        UiStyle.styleButton(button);
         button.setOnClickListener(view -> action.run());
-        parent.addView(button);
+        parent.addView(button, controlLayout(0));
         return button;
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return UiStyle.dp(this, value);
+    }
+
+    private LinearLayout.LayoutParams controlLayout(int topMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(topMargin);
+        params.bottomMargin = dp(8);
+        return params;
     }
 
     private void refresh() {
@@ -155,7 +254,11 @@ public final class MainActivity extends Activity {
         formats.setEnabled(!busy && pending == null);
         save.setVisibility(pending != null && !busy ? View.VISIBLE : View.GONE);
         discard.setVisibility(pending != null && !busy ? View.VISIBLE : View.GONE);
-        progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        progress.setVisibility(busy || pending != null ? View.VISIBLE : View.GONE);
+        if (!busy && pending != null) {
+            progress.setIndeterminate(false);
+            progress.setProgress(PROGRESS_MAX);
+        }
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -168,7 +271,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseInput() {
-        pickedFormat = FORMATS[formats.getSelectedItemPosition()];
+        pickedFormat = selectedConversion().format;
         if ("chd-cd".equals(pickedFormat)) {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_CUE_FOLDER);
         } else {
@@ -176,13 +279,32 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private Conversion selectedConversion() {
+        Conversion conversion = (Conversion) formats.getSelectedItem();
+        return conversion == null ? Conversion.PSP : conversion;
+    }
+
     private void chooseBatch() {
         chooseBatch(false);
     }
 
     private void chooseBatch(boolean background) {
+        if (background && Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+            return;
+        }
+        selectBatchInputs(background);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REQUEST_NOTIFICATIONS) selectBatchInputs(true);
+    }
+
+    private void selectBatchInputs(boolean background) {
         batchInBackground = background;
-        pickedFormat = FORMATS[formats.getSelectedItemPosition()];
+        pickedFormat = selectedConversion().format;
         if ("chd-cd".equals(pickedFormat)) {
             status.setText("Choose a folder containing the CUE files and their tracks.");
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
@@ -326,7 +448,7 @@ public final class MainActivity extends Activity {
 
     private void pickCue(Uri folder, boolean multiple) {
         busy = true;
-        status.setText("Reading folder.");
+        showUnmeasuredStage("Reading folder.");
         refresh();
         new Thread(() -> {
             try {
@@ -349,12 +471,12 @@ public final class MainActivity extends Activity {
                                 ArrayList<Uri> inputs = new ArrayList<>();
                                 for (int i = 0; i < cues.length; i++) if (selected[i]) inputs.add(files.get(cues[i]));
                                 chooseBatchOutput(inputs, folder);
-                            }).show();
+                            });
                     } else {
                         dialog.setTitle("Select a CUE file")
-                            .setItems(cues, (d, index) -> startConversion(files.get(cues[index]), cues[index], files))
-                            .show();
+                            .setItems(cues, (d, index) -> startConversion(files.get(cues[index]), cues[index], files));
                     }
+                    UiStyle.showDialog(dialog);
                 });
             } catch (Exception error) {
                 fail(error);
@@ -380,12 +502,11 @@ public final class MainActivity extends Activity {
         }
         outputName = outputFilename(format, items.size() > 1 ? "ROMs" : name);
         busy = true;
-        status.setText("Preparing " + name + ".");
+        showUnmeasuredStage("Preparing " + name + ".");
         refresh();
         new Thread(() -> {
             try {
-                Staged staged = compress(format, items, name, siblings,
-                    () -> runOnUiThread(() -> status.setText("Compressing " + name + ".")));
+                Staged staged = compress(format, items, name, siblings, trackCopy(""), trackCompression(name));
                 runOnUiThread(() -> {
                     pending = staged.file;
                     busy = false;
@@ -429,7 +550,7 @@ public final class MainActivity extends Activity {
     }
 
     private Staged compress(String format, List<Uri> items, String name, SortedMap<String, Uri> siblings,
-            Runnable onEncoding) throws IOException {
+            InputStaging.Progress onCopy, CompressionProgress onProgress) throws IOException {
         boolean cd = "chd-cd".equals(format);
         boolean sevenz = "7z".equals(format);
         File folder = Files.createTempDirectory(getCacheDir().toPath(), "rom-input-").toFile();
@@ -440,12 +561,13 @@ public final class MainActivity extends Activity {
             long before = 0;
             if (sevenz) {
                 for (Uri item : items) {
-                    File local = localFile(folder, name(item));
-                    copyFrom(item, local);
+                    String filename = name(item);
+                    File local = localFile(folder, filename);
+                    InputStaging.copy(getContentResolver(), item, local, filename, format, onCopy);
                     before += local.length();
                 }
             } else {
-                copyFrom(items.get(0), input);
+                InputStaging.copy(getContentResolver(), items.get(0), input, name, format, onCopy);
                 before = input.length();
             }
             if (cd) {
@@ -455,14 +577,13 @@ public final class MainActivity extends Activity {
                     Uri trackUri = siblings.get(track);
                     if (trackUri == null) throw new IOException("Missing track: " + track);
                     File local = localFile(folder, track);
-                    copyFrom(trackUri, local);
+                    InputStaging.copy(getContentResolver(), trackUri, local, track, format, onCopy);
                     before += local.length();
                 }
             }
             staged = File.createTempFile("rom-result-", ".tmp", getCacheDir());
             if (!staged.delete()) throw new IOException("Could not reserve the output path.");
-            onEncoding.run();
-            check(encodeRom(format, input.getAbsolutePath(), staged.getAbsolutePath()));
+            check(encodeRom(format, input.getAbsolutePath(), staged.getAbsolutePath(), onProgress));
             encoded = true;
             return new Staged(staged, before);
         } finally {
@@ -477,12 +598,35 @@ public final class MainActivity extends Activity {
         if (message.startsWith("error: ")) throw new IOException(message.substring(7));
     }
 
+    private CompressionProgress trackCompression(String label) {
+        return (pass, passes, done, total) -> runOnUiThread(() -> {
+            progress.setIndeterminate(false);
+            progress.setProgress(progressValue(pass, passes, done, total));
+            status.setText(compressionStatus(label, pass, passes, done, total));
+        });
+    }
+
+    private InputStaging.Progress trackCopy(String prefix) {
+        return (name, copied, total) -> runOnUiThread(() -> {
+            progress.setIndeterminate(total <= 0);
+            if (total > 0) progress.setProgress(InputStaging.barValue(copied, total));
+            status.setText(prefix + InputStaging.status(name, copied, total));
+        });
+    }
+
+    private void showUnmeasuredStage(String message) {
+        progress.setIndeterminate(true);
+        status.setText(message);
+    }
+
     private void startBatch(Uri destination, List<Uri> items, Uri cueFolder) {
         String format = pickedFormat;
         if (batchInBackground) {
             try {
                 RomsBatchService.start(this, format, items, cueFolder, destination);
-                status.setText("Batch started in background. Progress will appear in notifications.");
+                status.setText(getSystemService(NotificationManager.class).areNotificationsEnabled()
+                    ? "Background batch started. See notifications for progress."
+                    : "Background batch started. Enable AutoComp notifications to see progress.");
                 batchInBackground = false;
             } catch (Exception error) {
                 status.setText(errorMessage(error));
@@ -490,10 +634,7 @@ public final class MainActivity extends Activity {
             return;
         }
         busy = true;
-        progress.setIndeterminate(false);
-        progress.setMax(items.size());
-        progress.setProgress(0);
-        status.setText("Preparing batch.");
+        showUnmeasuredStage("Preparing batch.");
         refresh();
         new Thread(() -> {
             try {
@@ -516,10 +657,10 @@ public final class MainActivity extends Activity {
                         label = name;
                         validateInput(format, name);
                         String step = number + " of " + items.size() + " · " + name;
-                        runOnUiThread(() -> status.setText("Preparing " + step));
+                        runOnUiThread(() -> showUnmeasuredStage("Preparing " + step));
                         staged = compress(format, Collections.singletonList(item), name, siblings,
-                            () -> runOnUiThread(() -> status.setText("Compressing " + step))).file;
-                        runOnUiThread(() -> status.setText("Saving " + step));
+                            trackCopy(number + " of " + items.size() + " · "), trackCompression(step)).file;
+                        runOnUiThread(() -> showUnmeasuredStage("Saving " + step));
                         String output = reserveName(outputFilename(format, name), usedNames);
                         Uri created = DocumentsContract.createDocument(getContentResolver(), outputFolder,
                             "application/octet-stream", output);
@@ -535,7 +676,6 @@ public final class MainActivity extends Activity {
                         if (failures.size() < 10) failures.add(label + " — " + errorMessage(error));
                     } finally {
                         if (staged != null) staged.delete();
-                        runOnUiThread(() -> progress.setProgress(number));
                     }
                 }
                 int complete = saved;
@@ -547,8 +687,8 @@ public final class MainActivity extends Activity {
                     if (failed > 0) {
                         String details = String.join("\n\n", failures);
                         if (failed > failures.size()) details += "\n\n" + (failed - failures.size()) + " more failed.";
-                        new AlertDialog.Builder(this).setTitle("Batch results").setMessage(details)
-                            .setPositiveButton("OK", null).show();
+                        UiStyle.showDialog(new AlertDialog.Builder(this).setTitle("Batch results")
+                            .setMessage(details).setPositiveButton("OK", null));
                     }
                 });
             } catch (Exception error) {
@@ -574,17 +714,10 @@ public final class MainActivity extends Activity {
         return new File(folder, name);
     }
 
-    private void copyFrom(Uri uri, File output) throws IOException {
-        try (InputStream input = getContentResolver().openInputStream(uri)) {
-            if (input == null) throw new IOException("The storage provider could not read the file.");
-            Files.copy(input, output.toPath());
-        }
-    }
-
     private void saveTo(Uri uri) {
         File file = pending;
         busy = true;
-        status.setText("Saving " + outputName + "…");
+        showUnmeasuredStage("Saving " + outputName + "…");
         refresh();
         new Thread(() -> {
             try {
@@ -622,8 +755,8 @@ public final class MainActivity extends Activity {
 
     private void finishWork() {
         busy = false;
-        refresh();
         progress.setIndeterminate(true);
+        refresh();
     }
 
     private static String errorMessage(Exception error) {

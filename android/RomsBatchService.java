@@ -15,7 +15,6 @@ import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -86,8 +85,16 @@ public final class RomsBatchService extends Service {
                     String name = name(item);
                     label = name;
                     validateInput(format, name);
-                    update("Compressing " + number + " of " + items.size() + ": " + name, number, items.size());
-                    staged = compress(format, item, name, siblings);
+                    String prefix = number + " of " + items.size() + " · ";
+                    String labelWithIndex = prefix + name;
+                    update("Preparing " + labelWithIndex, 0, true);
+                    staged = compress(format, item, name, siblings,
+                        (filename, copied, total) -> update(prefix + InputStaging.status(filename, copied, total),
+                            InputStaging.barValue(copied, total), total <= 0),
+                        (pass, passes, done, total) -> update(
+                            MainActivity.compressionStatus(labelWithIndex, pass, passes, done, total),
+                            MainActivity.progressValue(pass, passes, done, total), false));
+                    update("Saving " + labelWithIndex, 0, true);
                     String output = reserveName(outputFilename(format, name), usedNames);
                     Uri created = DocumentsContract.createDocument(getContentResolver(), outputFolder,
                         "application/octet-stream", output);
@@ -108,7 +115,6 @@ public final class RomsBatchService extends Service {
             String result = "Saved " + saved + " of " + items.size() + " files"
                 + (saved == items.size() ? "." : "; " + (items.size() - saved) + " failed.");
             if (!failures.isEmpty()) result += ": " + String.join("; ", failures);
-            update(result, items.size(), items.size());
             NotificationManager manager = getSystemService(NotificationManager.class);
             manager.notify(NOTIFICATION, notification(result, false));
         } catch (Exception error) {
@@ -122,7 +128,8 @@ public final class RomsBatchService extends Service {
         }
     }
 
-    private File compress(String format, Uri item, String name, SortedMap<String, Uri> siblings) throws IOException {
+    private File compress(String format, Uri item, String name, SortedMap<String, Uri> siblings,
+            InputStaging.Progress onCopy, MainActivity.CompressionProgress onProgress) throws IOException {
         boolean cd = "chd-cd".equals(format);
         boolean sevenz = "7z".equals(format);
         File folder = Files.createTempDirectory(getCacheDir().toPath(), "rom-input-").toFile();
@@ -130,19 +137,19 @@ public final class RomsBatchService extends Service {
         boolean encoded = false;
         try {
             File input = sevenz ? folder : localFile(folder, cd || "zip".equals(format) ? name : "source.iso");
-            copyFrom(item, localFile(folder, name));
+            InputStaging.copy(getContentResolver(), item, sevenz ? localFile(folder, name) : input, name, format, onCopy);
             if (cd) {
                 String tracks = MainActivity.cueFiles(input.getAbsolutePath());
                 check(tracks);
                 for (String track : tracks.split("\n")) {
                     Uri trackUri = siblings.get(track);
                     if (trackUri == null) throw new IOException("Missing track: " + track);
-                    copyFrom(trackUri, localFile(folder, track));
+                    InputStaging.copy(getContentResolver(), trackUri, localFile(folder, track), track, format, onCopy);
                 }
             }
             staged = File.createTempFile("rom-result-", ".tmp", getCacheDir());
             if (!staged.delete()) throw new IOException("Could not reserve the output path.");
-            check(MainActivity.encodeRom(format, input.getAbsolutePath(), staged.getAbsolutePath()));
+            check(MainActivity.encodeRom(format, input.getAbsolutePath(), staged.getAbsolutePath(), onProgress));
             encoded = true;
             return staged;
         } finally {
@@ -171,13 +178,6 @@ public final class RomsBatchService extends Service {
             if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) return cursor.getString(0);
         }
         throw new IOException("Could not read the selected filename.");
-    }
-
-    private void copyFrom(Uri uri, File output) throws IOException {
-        try (InputStream input = getContentResolver().openInputStream(uri)) {
-            if (input == null) throw new IOException("The storage provider could not read the file.");
-            Files.copy(input, output.toPath());
-        }
     }
 
     private void writeOutput(File file, Uri uri) throws IOException {
@@ -224,8 +224,9 @@ public final class RomsBatchService extends Service {
         return candidate;
     }
 
-    private void update(String message, int progress, int total) {
-        Notification.Builder builder = notificationBuilder(message, true).setProgress(total, progress, false);
+    private void update(String message, int progress, boolean indeterminate) {
+        Notification.Builder builder = notificationBuilder(message, true)
+            .setProgress(MainActivity.PROGRESS_MAX, progress, indeterminate);
         getSystemService(NotificationManager.class).notify(NOTIFICATION, builder.build());
     }
 

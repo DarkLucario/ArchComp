@@ -9,7 +9,8 @@ use std::{
 use lzma_rust2::{LzmaOptions, LzmaWriter};
 use sha1::{Digest, Sha1};
 
-use crate::{invalid, Deflater};
+use crate::{invalid, workers, Deflater, PassProgress};
+use std::sync::Arc;
 
 const HEADER: u64 = 124;
 const CD_UNIT: usize = 2448;
@@ -120,7 +121,7 @@ struct CdTrack {
     padding: u64,
 }
 
-pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek)) -> io::Result<()> {
+pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek), progress: &mut PassProgress<'_>) -> io::Result<()> {
     let tracks = parse_cue(path)?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut metadata = Vec::new();
@@ -164,7 +165,7 @@ pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek)) -> io::Result<()
 
     let mut readers = readers.iter_mut();
     let mut current = readers.next();
-    encode(logical, CD_UNIT, CD_HUNK, true, &metadata, output, |hunk| {
+    encode(logical, CD_UNIT, CD_HUNK, true, &metadata, output, progress, |hunk| {
         for frame in hunk.chunks_exact_mut(CD_UNIT) {
             while current.as_ref().is_some_and(|track| track.frames == 0 && track.padding == 0) {
                 current = readers.next();
@@ -188,7 +189,9 @@ pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek)) -> io::Result<()
     })
 }
 
-pub fn encode_dvd(path: &Path, output: &mut (impl Write + Seek), hunk_size: usize, maximum: bool) -> io::Result<()> {
+pub fn encode_dvd(path: &Path, output: &mut (impl Write + Seek), hunk_size: usize, maximum: bool,
+    progress: &mut PassProgress<'_>,
+) -> io::Result<()> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size == 0 || size % DVD_UNIT as u64 != 0 || size > 16 * 1024 * 1024 * 1024 {
@@ -196,7 +199,7 @@ pub fn encode_dvd(path: &Path, output: &mut (impl Write + Seek), hunk_size: usiz
     }
     let mut input = BufReader::new(file);
     let mut remaining = size;
-    encode(size, DVD_UNIT, hunk_size, maximum, &[(*b"DVD ", vec![0])], output, |hunk| {
+    encode(size, DVD_UNIT, hunk_size, maximum, &[(*b"DVD ", vec![0])], output, progress, |hunk| {
         let count = remaining.min(hunk.len() as u64) as usize;
         input.read_exact(&mut hunk[..count])?;
         remaining -= count as u64;
@@ -284,6 +287,7 @@ fn encode(
     maximum: bool,
     metadata: &[([u8; 4], Vec<u8>)],
     output: &mut (impl Write + Seek),
+    progress: &mut PassProgress<'_>,
     mut read_hunk: impl FnMut(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     output.seek(SeekFrom::Start(HEADER))?;
@@ -303,45 +307,59 @@ fn encode(
     let data_start = output.stream_position()?;
     let count = logical.div_ceil(hunk_size as u64);
     let mut entries = Vec::with_capacity(count as usize);
-    let mut hunk = vec![0; hunk_size];
-    let mut recent: Vec<Option<(u64, Vec<u8>, u32)>> = (0..RECENT_HUNKS).map(|_| None).collect();
+    let mut recent: Vec<Option<(u64, Arc<Vec<u8>>, u32)>> = vec![None; RECENT_HUNKS];
     let mut zero_index = None;
-    let mut deflater = Deflater::new(8, hunk_size);
-    let mut cd_deflater = (unit == CD_UNIT).then(|| Deflater::new(9, hunk_size));
-    let mut lzma_options = LzmaOptions::with_preset(9);
-    lzma_options.dict_size = hunk_size.next_power_of_two() as u32;
-    lzma_options.nice_len = 273;
     let mut raw_hash = Sha1::new();
     let mut map_crc = 0xffff;
     let mut offset = data_start;
-    for index in 0..count {
-        hunk.fill(0);
-        read_hunk(&mut hunk)?;
-        let length = (logical - index * hunk_size as u64).min(hunk_size as u64) as usize;
-        raw_hash.update(&hunk[..length]);
-        let is_zero = hunk.iter().all(|&byte| byte == 0);
-        let mut hasher = DefaultHasher::new();
-        hunk.hash(&mut hasher);
-        let hash = hasher.finish();
-        let cache_slot = (hash as usize) % RECENT_HUNKS;
-        let reference = if is_zero {
-            zero_index
-        } else {
-            recent[cache_slot].as_ref().and_then(|(seen_hash, bytes, prior_index)|
-                (*seen_hash == hash && bytes == &hunk).then_some(*prior_index))
-        };
-        let entry = if let Some(reference) = reference {
-            Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference }
-        } else {
-            if is_zero {
-                zero_index = Some(index as u32);
+    progress.begin(logical);
+    const HUNKS_PER_BATCH: usize = workers::LIMIT * 8;
+    for start in (0..count).step_by(HUNKS_PER_BATCH) {
+        let mut hunks = Vec::new();
+        for index in start..count.min(start + HUNKS_PER_BATCH as u64) {
+            let mut hunk = vec![0; hunk_size];
+            read_hunk(&mut hunk)?;
+            let length = (logical - index * hunk_size as u64).min(hunk_size as u64) as usize;
+            raw_hash.update(&hunk[..length]);
+            let is_zero = hunk.iter().all(|&byte| byte == 0);
+            let mut hasher = DefaultHasher::new();
+            hunk.hash(&mut hasher);
+            let hash = hasher.finish();
+            let cache_slot = (hash as usize) % RECENT_HUNKS;
+            let reference = if is_zero {
+                zero_index
             } else {
-                recent[cache_slot] = Some((hash, hunk.clone(), index as u32));
-            }
+                recent[cache_slot].as_ref().and_then(|(seen_hash, bytes, prior_index)|
+                    (*seen_hash == hash && bytes.as_ref() == &hunk).then_some(*prior_index))
+            };
+            let source = if let Some(reference) = reference {
+                Err(reference)
+            } else {
+                let hunk = Arc::new(hunk);
+                if is_zero {
+                    zero_index = Some(index as u32);
+                } else {
+                    recent[cache_slot] = Some((hash, Arc::clone(&hunk), index as u32));
+                }
+                Ok(hunk)
+            };
+            hunks.push((length, source));
+        }
+        workers::ordered(hunks, move || {
+            let mut options = LzmaOptions::with_preset(9);
+            options.dict_size = hunk_size.next_power_of_two() as u32;
+            options.nice_len = 273;
+            (Deflater::new(8, hunk_size), (unit == CD_UNIT).then(|| Deflater::new(9, hunk_size)), options)
+        }, move |(deflater, cd_deflater, lzma_options), (length, source)| {
+            let hunk = match source {
+                Ok(hunk) => hunk,
+                Err(reference) => return Ok((length,
+                    Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference }, Vec::new())),
+            };
             let compressed = deflater.encode(&hunk)?;
             let lzma = if maximum {
                 // CHD uses raw LZMA1 with default lc/lp/pb and a known decoded length.
-                raw_lzma(&hunk, &lzma_options)?
+                raw_lzma(&hunk, lzma_options)?
             } else {
                 Vec::new()
             };
@@ -352,7 +370,7 @@ fn encode(
             } else {
                 (STORED, hunk.as_slice())
             };
-            let cd = cd_deflater.as_mut().map(|deflater| cd_blocks(&hunk, deflater, &lzma_options)).transpose()?;
+            let cd = cd_deflater.as_mut().map(|deflater| cd_blocks(&hunk, deflater, lzma_options)).transpose()?;
             if let Some((cd_kind, cd_data)) = &cd {
                 if cd_data.len() < data.len() {
                     kind = *cd_kind;
@@ -360,20 +378,22 @@ fn encode(
                 }
             }
             let entry = Entry { kind, size: data.len() as u32, crc: crc16(0xffff, &hunk), reference: 0 };
-            output.write_all(data)?;
-            entry
-        };
-        let mut record = [0; 12];
-        record[0] = entry.kind;
-        record[1..4].copy_from_slice(&entry.size.to_be_bytes()[1..]);
-        let location = reference.map_or(offset, u64::from);
-        record[4..10].copy_from_slice(&location.to_be_bytes()[2..]);
-        record[10..].copy_from_slice(&entry.crc.to_be_bytes());
-        map_crc = crc16(map_crc, &record);
-        offset += u64::from(entry.size);
-        entries.push(entry);
+            Ok((length, entry, data.to_vec()))
+        }, |(length, entry, data)| {
+            output.write_all(&data)?;
+            let mut record = [0; 12];
+            record[0] = entry.kind;
+            record[1..4].copy_from_slice(&entry.size.to_be_bytes()[1..]);
+            let location = if entry.kind == SELF_REFERENCE { u64::from(entry.reference) } else { offset };
+            record[4..10].copy_from_slice(&location.to_be_bytes()[2..]);
+            record[10..].copy_from_slice(&entry.crc.to_be_bytes());
+            map_crc = crc16(map_crc, &record);
+            offset += u64::from(entry.size);
+            entries.push(entry);
+            progress.advance(length);
+            Ok(())
+        })?;
     }
-
     let map_offset = offset;
     let length_bits = (usize::BITS - hunk_size.leading_zeros()) as u8;
     let max_reference = entries.iter().map(|entry| entry.reference).max().unwrap_or(0);

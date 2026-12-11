@@ -1,15 +1,16 @@
 use std::{
+    cell::RefCell,
     fs::{self, File},
-    io::{self, BufRead, BufReader, Seek, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     path::Path,
 };
 
 use sevenz_rust2::{encoder_options::{FastLzma2Options, Lzma2Options}, ArchiveEntry, ArchiveWriter, SourceReader};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::invalid;
+use crate::{invalid, PassProgress};
 
-pub fn zip(input: &Path, output: &mut (impl Write + Seek), level: Option<i64>) -> io::Result<()> {
+pub fn zip(input: &Path, output: &mut (impl Write + Seek), level: Option<i64>, progress: &mut PassProgress<'_>) -> io::Result<()> {
     let mut writer = ZipWriter::new(output);
     let mut source = BufReader::with_capacity(128 * 1024, File::open(input)?);
     let opts = SimpleFileOptions::default()
@@ -17,6 +18,16 @@ pub fn zip(input: &Path, output: &mut (impl Write + Seek), level: Option<i64>) -
         .compression_level(level);
     if input.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
         let mut archive = ZipArchive::new(source).map_err(io::Error::other)?;
+        if progress.report.is_some() {
+            let mut total = 0u64;
+            for index in 0..archive.len() {
+                let entry = archive.by_index_raw(index).map_err(io::Error::other)?;
+                if !entry.is_dir() {
+                    total = total.checked_add(entry.size()).ok_or_else(|| invalid("ZIP is too large."))?;
+                }
+            }
+            progress.begin(total);
+        }
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).map_err(io::Error::other)?;
             if entry.encrypted() || entry.is_symlink() || entry.enclosed_name().is_none() {
@@ -29,22 +40,53 @@ pub fn zip(input: &Path, output: &mut (impl Write + Seek), level: Option<i64>) -
             } else {
                 writer.start_file(name, opts.large_file(entry.size() >= u32::MAX as u64))
                     .map_err(io::Error::other)?;
-                io::copy(&mut entry, &mut writer)?;
+                copy(&mut entry, &mut writer, progress)?;
             }
         }
     } else {
         let size = source.get_ref().metadata()?.len();
+        progress.begin(size);
         let name = input.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| invalid("Filename is not UTF-8."))?;
         writer.start_file(name, opts.large_file(size >= u32::MAX as u64))
             .map_err(io::Error::other)?;
-        io::copy(&mut source, &mut writer)?;
+        copy(&mut source, &mut writer, progress)?;
     }
     writer.finish().map_err(io::Error::other)?;
     Ok(())
 }
 
-pub fn sevenz(input: &Path, output: &mut (impl Write + Seek), maximum: bool) -> io::Result<()> {
+fn copy(source: &mut impl Read, output: &mut impl Write, progress: &mut PassProgress<'_>) -> io::Result<()> {
+    if progress.report.is_none() {
+        io::copy(source, output)?;
+        return Ok(());
+    }
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let size = match source.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if size == 0 { return Ok(()); }
+        output.write_all(&buffer[..size])?;
+        progress.advance(size);
+    }
+}
+
+struct ReportingReader<R, F> {
+    source: R,
+    on_read: F,
+}
+
+impl<R: Read, F: FnMut(usize)> Read for ReportingReader<R, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let size = self.source.read(buffer)?;
+        (self.on_read)(size);
+        Ok(size)
+    }
+}
+
+pub fn sevenz(input: &Path, output: &mut (impl Write + Seek), maximum: bool, progress: &mut PassProgress<'_>) -> io::Result<()> {
     let mut paths = if input.is_dir() {
         fs::read_dir(input)?
             .map(|entry| {
@@ -63,6 +105,7 @@ pub fn sevenz(input: &Path, output: &mut (impl Write + Seek), maximum: bool) -> 
     }
     paths.sort();
     let mut entries = Vec::new();
+    let progress = RefCell::new(progress);
     let mut sources = Vec::new();
     let mut total_size = 0u64;
     let mut largest_file = 0u64;
@@ -86,10 +129,12 @@ pub fn sevenz(input: &Path, output: &mut (impl Write + Seek), maximum: bool) -> 
         previous_prefix.clear();
         previous_prefix.extend_from_slice(prefix);
         entries.push(ArchiveEntry::from_path(&path, name.to_owned()));
-        sources.push(SourceReader::new(file));
+        sources.push(SourceReader::new(ReportingReader {
+            source: file,
+            on_read: |size| progress.borrow_mut().advance(size),
+        }));
     }
     let mut writer = ArchiveWriter::new(output).map_err(io::Error::other)?;
-    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
     let method = if maximum {
         let dictionary = total_size.clamp(4096, 32 << 20).next_power_of_two() as u32;
         let mut options = Lzma2Options::from_level(9);
@@ -104,11 +149,13 @@ pub fn sevenz(input: &Path, output: &mut (impl Write + Seek), maximum: bool) -> 
         options.set_dictionary_size(dictionary);
         options.into()
     } else {
-        let mut options = FastLzma2Options::new(4, threads as u32);
+        // The two solid candidates already run in the shared compression pool.
+        let mut options = FastLzma2Options::new(4, 1);
         options.dictionary_override = Some(total_size.clamp(4096, 4 << 20).next_power_of_two() as u32);
         options.into()
     };
     writer.set_content_methods(vec![method]);
+    progress.borrow_mut().begin(total_size);
     writer.push_archive_entries(entries, sources).map_err(io::Error::other)?;
     writer.finish().map_err(io::Error::other)?;
     Ok(())

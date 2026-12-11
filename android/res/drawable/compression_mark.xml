@@ -2,16 +2,16 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <group android:translateX="0" android:translateY="0">
+    <group android:translateX="0" android:translateY="2">
         <path android:fillColor="@android:color/transparent"
             android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4"
             android:strokeLineCap="round" android:strokeLineJoin="round"
             android:pathData="M34,17 H74 Q90,17 90,33 V75 Q90,91 74,91 H34 Q18,91 18,75 V33 Q18,17 34,17 Z" />
-        <path android:fillColor="#192D36"
+        <path android:fillColor="#000000"
             android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4"
             android:strokeLineCap="round" android:strokeLineJoin="round"
             android:pathData="M79,16 Q82,13 85,16 Q88,19 85,22 L65,43 L69,46 Q70,47 68,48 L53,54 Q51,55 52,52 L56,38 Q57,36 59,38 L62,41 Z" />
-        <path android:fillColor="#192D36"
+        <path android:fillColor="#000000"
             android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4"
             android:strokeLineCap="round" android:strokeLineJoin="round"
             android:pathData="M29,86 Q26,89 23,86 Q20,83 23,80 L43,59 L39,56 Q38,55 40,54 L55,49 Q57,48 56,51 L52,65 Q51,67 49,65 L46,62 Z" />
