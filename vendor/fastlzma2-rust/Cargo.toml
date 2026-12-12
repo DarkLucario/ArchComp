@@ -1,0 +1,13 @@
+[package]
+name = "fastlzma2-rust"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Safe FastLZMA2-derived streaming encoder for Archbox"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+lzma-rust2 = "0.25"
+

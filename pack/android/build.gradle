@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '9.4.1'
+}
+
+android {
+    namespace 'org.archcomp.archbox'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.archcomp.archbox'
+        minSdk 30
+        targetSdk 34
+        versionCode 30
+        versionName '1.0.0'
+    }
+    sourceSets.main {
+        manifest.srcFile '../../out/android/AndroidManifest.xml'
+        res.srcDir '../../out/android/res'
+        jniLibs.srcDir '../../out/android/jniLibs'
+        assets.srcDir '../../out/android/assets'
+    }
+    buildTypes.release {
+        minifyEnabled false
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.5.1'
+}

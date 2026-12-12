@@ -1,0 +1,75 @@
+[package]
+name = "arcbox"
+version = "1.0.0"
+edition = "2021"
+
+[features]
+drive = []
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "preview"
+path = "preview/main.rs"
+
+[dependencies]
+unicode-bidi = "0.3"
+arabic_reshaper = "0.4.2"
+sha1 = "0.11"
+adler2 = "2"
+log = "0.4"
+png = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli", "aes-crypto", "bzip2", "lzma", "xz", "deflate64", "ppmd", "time"] }
+sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress", "aes256", "util", "bzip2", "ppmd", "deflate", "lz4", "zstd"] }
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+lzma-rust2 = "0.25"
+ruzstd = "0.9"
+zstd = { path = "vendor/zstd-rust" }
+lz4_flex = "0.14"
+md-5 = "0.11"
+filetime = "0.2"
+encoding_rs = "0.8"
+rars = { version = "0.12", default-features = false, features = ["encryption"] }
+lzfse_rust = "0.2.1"
+delharc = "0.8"
+lzxd = "0.2"
+cab = "0.6"
+fatfs = "0.3"
+ntfs = "0.4"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+tempfile = "3"
+zopfli = { version = "0.8", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
+winit = { version = "0.30", features = ["android-native-activity"] }
+android_logger = "0.15"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[dev-dependencies]
+encoding_rs = "0.8"
+rars = { version = "0.12", default-features = false, features = ["encryption", "write"] }
+
+# Patched winit: gamepad buttons + D-pad HAT/left stick reach the app (see vendor/winit, "ArcBox patch")
+[patch.crates-io]
+sevenz-rust2 = { path = "vendor/sevenz-rust2" }
+winit = { path = "vendor/winit" }
+zstd = { path = "vendor/zstd-rust" }
+
+[[bin]]
+name = "activity-bridge"
+path = "pack/activity_bridge.rs"
