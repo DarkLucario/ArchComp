@@ -1,6 +1,6 @@
 # FastLZMA2 safe Rust implementation
 
-Archbox now uses `vendor/fastlzma2-rust` through the API-compatible
+ArchComp now uses `vendor/fastlzma2-rust` through the API-compatible
 `vendor/fastlzma2-core-rust` adapter. Both crates enforce `#![forbid(unsafe_code)]`.
 The previous pointer-based translation has been removed from the source. No
 FastLZMA2 C library is built or linked. This statement covers these two encoder
@@ -53,7 +53,7 @@ owned-buffer estimates, not a hard process-wide memory cap.
   They are not representative phone benchmarks. Performance tuning remains;
   safe Rust itself does not require this speed difference.
 
-The safe conversion is complete for Archbox's encoding API. The Experimental
+The safe conversion is complete for ArchComp's encoding API. The Experimental
 label tied to unsafe code is removed. This is bounded correctness testing, not
 an independent security audit or proof against every possible input.
 

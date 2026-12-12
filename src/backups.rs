@@ -17,7 +17,7 @@ pub fn write(app:&App,dir:&Path,p:&Progress)->Result<PathBuf,String>{
   for (k,apk) in app.apks.iter().enumerate(){p.check().map_err(|e|e.to_string())?;let name=if k==0{"base.apk".to_string()}else{format!("split_{k}.apk")};p.set_name(&name);zip.start_file(name,options).map_err(|e|e.to_string())?;let mut f=std::fs::File::open(apk).map_err(|e|e.to_string())?;
    loop{p.check().map_err(|e|e.to_string())?;let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}zip.write_all(&buf[..n]).map_err(|e|e.to_string())?;p.done.fetch_add(n as u64,Ordering::Relaxed);}
   }
-  zip.start_file("archbox-backup.txt",options).map_err(|e|e.to_string())?;write!(zip,"ArchBox app package backup\nPackage: {}\nLabel: {}\nVersion: {}\nPrivate app data is not included.\n",app.package,app.label,app.version).map_err(|e|e.to_string())?;
+  zip.start_file("archbox-backup.txt",options).map_err(|e|e.to_string())?;write!(zip,"ArchComp app package backup\nPackage: {}\nLabel: {}\nVersion: {}\nPrivate app data is not included.\n",app.package,app.label,app.version).map_err(|e|e.to_string())?;
   zip.finish().map_err(|e|e.to_string())?.sync_all().map_err(|e|e.to_string())?;
   std::fs::rename(&tmp,&dest).map_err(|e|e.to_string())?;Ok(dest.clone())
  })();if result.is_err(){let _=std::fs::remove_file(&tmp);}result

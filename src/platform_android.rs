@@ -364,7 +364,7 @@ pub fn install_apk(path: &str) -> Result<(), String> {
             env.call_method(&i, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[JValue::Object(&u)])?;
             start(env, &i)
         });
-        return Err("Allow ArchBox to install unknown apps on the screen that just opened, then tap Install again.".into());
+        return Err("Allow ArchComp to install unknown apps on the screen that just opened, then tap Install again.".into());
     }
     with_env(|env| {
         let i = intent(env, "android.intent.action.VIEW")?;
@@ -886,7 +886,7 @@ pub fn init_drag_drop(ctx:&eframe::egui::Context){*DRAG_CTX.lock().unwrap()=Some
 pub extern "system" fn Java_org_archcomp_archbox_ArchBoxActivity_invoke(mut env:JNIEnv,_this:JObject,_proxy:JObject,method:JObject,args:jni::objects::JObjectArray)->jni::sys::jobject {
  let result=(||->JR<JObject>{
   let name=env.call_method(method,"getName","()Ljava/lang/String;",&[])?.l()?;let name=jstring(&mut env,name)?;
-  if name=="toString" {return Ok(env.new_string("ArchBox drag listener")?.into());}
+  if name=="toString" {return Ok(env.new_string("ArchComp drag listener")?.into());}
   if name=="hashCode" {return env.call_static_method("java/lang/Integer","valueOf","(I)Ljava/lang/Integer;",&[JValue::Int(1)])?.l();}
   let mut accepted=false;
   if name=="onDrag" && !args.is_null() {
@@ -910,7 +910,7 @@ pub fn start_drag(paths:Vec<String>)->Result<(),String>{
  if paths.is_empty(){return Err("Select a file to drag".into());}
  let app=crate::android_app().ok_or("Android activity is not ready")?;
  app.run_on_java_main_thread(Box::new(move||{let _=with_env(|env|{
-  let resolver=env.call_method(activity(),"getContentResolver","()Landroid/content/ContentResolver;",&[])?.l()?;let label=env.new_string("ArchBox files")?;let uri=content_uri(env,&paths[0])?;
+  let resolver=env.call_method(activity(),"getContentResolver","()Landroid/content/ContentResolver;",&[])?.l()?;let label=env.new_string("ArchComp files")?;let uri=content_uri(env,&paths[0])?;
   let clip=env.call_static_method("android/content/ClipData","newUri","(Landroid/content/ContentResolver;Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;",&[JValue::Object(&resolver),JValue::Object(&label),JValue::Object(&uri)])?.l()?;
   for path in paths.iter().skip(1){let uri=content_uri(env,path)?;let item=env.new_object("android/content/ClipData$Item","(Landroid/net/Uri;)V",&[JValue::Object(&uri)])?;env.call_method(&clip,"addItem","(Landroid/content/ClipData$Item;)V",&[JValue::Object(&item)])?;}
   let view=decor(env)?;let shadow=env.new_object("android/view/View$DragShadowBuilder","()V",&[])?;

@@ -1,4 +1,4 @@
-//! ArchBox — ad-free archive manager written in Rust.
+//! ArchComp — ad-free archive manager written in Rust.
 #![allow(deprecated)]
 pub mod archive;
 mod backups;
@@ -47,7 +47,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arcbox"));
     *APP.write().expect("Android app reference")=Some(app.clone());
     let opts = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-    let _ = eframe::run_native("ArchBox", opts, Box::new(|cc| Ok(Box::new(ArcBox::new(&cc.egui_ctx)))));
+    let _ = eframe::run_native("ArchComp", opts, Box::new(|cc| Ok(Box::new(ArcBox::new(&cc.egui_ctx)))));
 }
 
 fn data_dir() -> PathBuf {
@@ -3192,7 +3192,7 @@ impl ArcBox {
         if !platform::can_install() {
             self.dialog = Dialog::Message {
                 title: "Install".into(),
-                text: "Allow ArchBox to install unknown apps in the screen that just opened, then choose Install again.".into(),
+                text: "Allow ArchComp to install unknown apps in the screen that just opened, then choose Install again.".into(),
             };
             platform::open_unknown_sources();
             return;
@@ -4020,7 +4020,7 @@ fn combo(ui: &mut Ui, id: &str, sel: &mut usize, options: &[&str], t: &Theme) ->
     before != *sel
 }
 
-/// Everything ArchBox ships with: (name, author, license, site).
+/// Everything ArchComp ships with: (name, author, license, site).
 const LICENSES: &[(&str, &str, &str, &str)] = &[
     ("unicode-bidi", "The Servo Project Developers", "MIT or Apache 2.0", "https://github.com/servo/unicode-bidi"),
     ("arabic_reshaper", "Nbiba Bedis", "MIT", "https://github.com/sigmaSd/arabic-reshaper-rs"),
@@ -4928,7 +4928,7 @@ const SETTINGS_BACKUP_HEADER:&str="ARCHBOX_SETTINGS_BACKUP=1\n";
 fn backup_settings(settings:&Settings,dir:&Path)->Result<PathBuf,String>{
     use std::io::Write;
     std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;
-    let dest=archive::unique_path(&dir.join("Archbox-settings.archbox-settings"));
+    let dest=archive::unique_path(&dir.join("ArchComp-settings.archbox-settings"));
     let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|e|e.to_string())?;
     let body=format!("{SETTINGS_BACKUP_HEADER}{}",settings.encode());
     if let Err(e)=f.write_all(body.as_bytes()).and_then(|_|f.sync_all()){drop(f);let _=std::fs::remove_file(&dest);return Err(e.to_string());}
@@ -4937,7 +4937,7 @@ fn backup_settings(settings:&Settings,dir:&Path)->Result<PathBuf,String>{
 fn restore_settings(path:&Path,current:&Settings)->Result<Settings,String>{
     let meta=std::fs::metadata(path).map_err(|e|e.to_string())?;if meta.len()>1<<20{return Err("Settings backup exceeds 1 MB".into());}
     let text=std::fs::read_to_string(path).map_err(|e|e.to_string())?;
-    let body=text.strip_prefix(SETTINGS_BACKUP_HEADER).ok_or("Not an Archbox settings backup")?;
+    let body=text.strip_prefix(SETTINGS_BACKUP_HEADER).ok_or("Not an ArchComp settings backup")?;
     if !body.lines().any(|l|l.starts_with("theme=")) || !body.lines().any(|l|l.starts_with("bindings=")){return Err("Incomplete settings backup".into());}
     backup_settings(current,&data_dir().join("settings-recovery"))?;
     Ok(Settings::parse(body))

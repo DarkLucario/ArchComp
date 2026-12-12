@@ -3,10 +3,10 @@
 Run the launch smoke check against a connected phone or emulator after building an APK:
 
 ```powershell
-.\scripts\device-smoke.ps1 -ApkPath .\out\ArcBox.apk
+.\scripts\device-smoke.ps1 -ApkPath .\out\ArchComp.apk
 ```
 
-Choose a specific device with `-DeviceSerial <adb-serial>`. The script installs the APK, starts Archbox, and checks that its process remains alive. It does not clear app data, so an upgrade run also exercises settings migration and update installation. Use an APK signed with the same key as the installed build when checking upgrades.
+Choose a specific device with `-DeviceSerial <adb-serial>`. The script installs the APK, starts ArchComp, and checks that its process remains alive. It does not clear app data, so an upgrade run also exercises settings migration and update installation. Use an APK signed with the same key as the installed build when checking upgrades.
 
 ## Release device matrix
 
@@ -22,4 +22,4 @@ Run these checks on at least one Android 11+ ARM64 phone before a public release
 | Archive workflows | Open and extract ZIP and 7z files, including an encrypted archive; create an archive and open it in another app. | Names and contents are correct; wrong passwords and unsupported methods produce useful errors. |
 | Lifecycle and layout | Background and resume during a long operation; rotate or resize the window; test portrait and landscape, touch, and any available controller. | No crash or stuck progress UI; controls remain reachable and the operation reports its final state. |
 
-For failed checks, record device model, Android version, Archbox version code, storage type, exact steps, and a `adb logcat` capture. Keep test data disposable; do not use a real user's only copy of files for destructive-operation checks.
+For failed checks, record device model, Android version, ArchComp version code, storage type, exact steps, and a `adb logcat` capture. Keep test data disposable; do not use a real user's only copy of files for destructive-operation checks.

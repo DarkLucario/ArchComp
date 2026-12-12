@@ -1,4 +1,4 @@
-# Archbox 1.0.0
+# ArchComp 1.0.0
 
 ## Build 31 (2026-12-11)
 

@@ -1,4 +1,4 @@
-name: Archbox CI
+name: ArchComp CI
 
 on:
   push:
@@ -40,13 +40,13 @@ jobs:
           cargo run --locked --bin activity-bridge -- pack/classes.dex
           cargo ndk -t arm64-v8a build --locked --release --lib
           mkdir -p out
-          python pack/build_apk.py target/aarch64-linux-android/release/libarcbox.so out/Archbox.apk
+          python pack/build_apk.py target/aarch64-linux-android/release/libarcbox.so out/ArchComp.apk
       - name: Verify APK signature and contents
         run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose out/Archbox.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose out/ArchComp.apk
           python - <<'PY'
           import zipfile
-          with zipfile.ZipFile("out/Archbox.apk") as apk:
+          with zipfile.ZipFile("out/ArchComp.apk") as apk:
               names = set(apk.namelist())
               assert "classes.dex" in names
               assert "lib/arm64-v8a/libarcbox.so" in names
@@ -54,6 +54,6 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: Archbox-arm64-apk
-          path: out/Archbox.apk
+          name: ArchComp-arm64-apk
+          path: out/ArchComp.apk
           if-no-files-found: error

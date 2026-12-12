@@ -1,4 +1,4 @@
-# Archbox 1.0.0: build + install. Usage:  .\build.ps1          (build and install)
+# ArchComp 1.0.0: build + install. Usage:  .\build.ps1          (build and install)
 #                                  .\build.ps1 -NoInstall
 #                                  .\build.ps1 -Test     (run archive tests first)
 param([switch]$NoInstall, [switch]$Test, [switch]$Drive)
@@ -43,15 +43,15 @@ if ($Drive) {
     if ($LASTEXITCODE) { exit 1 }
     $unsigned = Get-ChildItem -LiteralPath pack/android/build/outputs/apk/release -Filter "*-release-unsigned.apk" | Select-Object -First 1
     if (-not $unsigned) { throw "Gradle did not produce an unsigned release APK." }
-    Copy-Item -LiteralPath $unsigned.FullName -Destination out/ArcBox.apk -Force
-    python pack\build_apk.py --sign-android out\ArcBox.apk
+    Copy-Item -LiteralPath $unsigned.FullName -Destination out/ArchComp.apk -Force
+    python pack\build_apk.py --sign-android out\ArchComp.apk
 } else {
-    py -3 pack\build_apk.py target\aarch64-linux-android\release\libarcbox.so out\ArcBox.apk
+    py -3 pack\build_apk.py target\aarch64-linux-android\release\libarcbox.so out\ArchComp.apk
 }
 if ($LASTEXITCODE) { exit 1 }
 
 if (-not $NoInstall) {
     $arcAdb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-    if (Test-Path -LiteralPath $arcAdb) { & $arcAdb install -r out\ArcBox.apk }
-    else { adb install -r out\ArcBox.apk }
+    if (Test-Path -LiteralPath $arcAdb) { & $arcAdb install -r out\ArchComp.apk }
+    else { adb install -r out\ArchComp.apk }
 }

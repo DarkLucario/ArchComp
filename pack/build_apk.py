@@ -7,7 +7,7 @@ zips with alignment and signs with APK Signature Scheme v2.
 import hashlib, io, os, struct, sys, zipfile, datetime
 
 PKG = "org.archcomp.archbox"
-LABEL = "Archbox"
+LABEL = "ArchComp"
 VERSION_CODE = 30
 VERSION_NAME = "1.0.0"
 MIN_SDK, TARGET_SDK = 30, 34
@@ -266,7 +266,7 @@ def load_or_make_key():
         cert = x509.load_pem_x509_certificate(open(cp, "rb").read())
         return key, cert
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ArcBox (Rust)")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ArchComp (Rust)")])
     now = datetime.datetime(2026, 1, 1)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now)

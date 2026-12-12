@@ -274,7 +274,7 @@ impl ArcBox {
             icons::file_icon(&p, Rect::from_center_size(c - vec2(0.0, 120.0), vec2(72.0, 72.0)), FileIcon::Archive, "", t.folder, t.dark);
             let g = layout(&p, "File access needed", 21.0, t.text, w, 1);
             p.galley(pos2(c.x - g.size().x / 2.0, c.y - 60.0), g, t.text);
-            let body = "ArchBox needs \"All files access\" to browse your storage, open archives and save extracted files. Tap the button below, then turn on access for ArchBox.";
+            let body = "ArchComp needs \"All files access\" to browse your storage, open archives and save extracted files. Tap the button below, then turn on access for ArchComp.";
             let mut job = LayoutJob::single_section(body.to_string(), TextFormat { font_id: FontId::proportional(15.0), color: t.sub, ..Default::default() });
             job.wrap.max_width = w;
             job.halign = egui::Align::Center;
@@ -1332,9 +1332,9 @@ impl ArcBox {
                             ui.label(egui::RichText::new("Choose one CUE file; its referenced BIN tracks must stay beside it.").size(13.0).color(t.sub));
                         } else if f.is_autocomp() {
                             ui.label(egui::RichText::new(match f {
-                                Format::Cso => "Creates a lossless CSO from one PSP ISO. Archbox does not browse CSO files yet.",
-                                Format::ChdDvd => "Creates a lossless DVD CHD from one ISO. Archbox does not browse CHD files yet.",
-                                Format::Rvz => "Creates a lossless GameCube/Wii RVZ from one ISO. Archbox does not browse RVZ files yet.",
+                                Format::Cso => "Creates a lossless CSO from one PSP ISO. ArchComp does not browse CSO files yet.",
+                                Format::ChdDvd => "Creates a lossless DVD CHD from one ISO. ArchComp does not browse CHD files yet.",
+                                Format::Rvz => "Creates a lossless GameCube/Wii RVZ from one ISO. ArchComp does not browse RVZ files yet.",
                                 _ => "AutoComp compares ZIP encodings and keeps a valid archive with the smaller result.",
                             }).size(13.0).color(t.sub));
                         }
@@ -1686,7 +1686,7 @@ impl ArcBox {
                     } else if matches!(self.loc, Loc::Arc { .. }) {
                         format!("Delete {what} from the archive? This cannot be undone.")
                     } else if self.s.undo_delete && self.fs_dir().map(|d| undo::volume_root(&d).is_some()).unwrap_or(false) {
-                        format!("Delete {what}? You can bring it back with Undo (L3) until ArchBox is closed.")
+                        format!("Delete {what}? You can bring it back with Undo (L3) until ArchComp is closed.")
                     } else {
                         format!("Permanently delete {what}? This cannot be undone.")
                     };
@@ -1800,7 +1800,7 @@ impl ArcBox {
                         icons::file_icon(ui.painter(), r, FileIcon::Archive, "", t.folder, t.dark);
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
-                            ui.label(egui::RichText::new("ArchBox").size(20.0).color(t.text).strong());
+                            ui.label(egui::RichText::new("ArchComp").size(20.0).color(t.text).strong());
                             ui.label(egui::RichText::new(format!("Version {}", self.version)).size(14.0).color(t.sub));
                         });
                     });
@@ -2211,7 +2211,7 @@ impl ArcBox {
                         }
                         for (uri,name) in self.provider_roots.clone(){
                             if pref(ui,t,&format!("Open selected folder: {name}"),"Browse this folder using its Android permission",None){self.saf_enter(uri.clone());}
-                            if pref(ui,t,&format!("Forget folder: {name}"),"Release ArchBox's access to this folder",None){if let Err(e)=platform::saf_forget(&uri){self.toast(e);}self.provider_roots=platform::saf_roots();}
+                            if pref(ui,t,&format!("Forget folder: {name}"),"Release ArchComp's access to this folder",None){if let Err(e)=platform::saf_forget(&uri){self.toast(e);}self.provider_roots=platform::saf_roots();}
                         }
                         if pref(ui, t, "External archive opening action", EXT_OPEN[s.ext_open as usize], None) {
                             choice = Some(("External archive opening action".into(), opts(&EXT_OPEN), s.ext_open as usize, ChoiceFor::ExtOpen));
@@ -2443,7 +2443,7 @@ if let Some(v) = value_pref(ui, t, "Parallelism", &core_refs, [0,1,2,4,6,8,16].i
                         let (hr, _) = ui.allocate_exact_size(vec2(w, 104.0), Sense::hover());
                         nav_item(ui, hr);
                         p.image(logo.id(), Rect::from_min_size(pos2(hr.left() + 16.0, hr.top() + 20.0), vec2(64.0, 64.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        text(&p, pos2(hr.left() + 96.0, hr.top() + 28.0), "ArchBox", 22.0, t.text, w - 110.0, true);
+                        text(&p, pos2(hr.left() + 96.0, hr.top() + 28.0), "ArchComp", 22.0, t.text, w - 110.0, true);
                         text(&p, pos2(hr.left() + 96.0, hr.top() + 58.0), &format!("Version {}", self.version), 15.0, t.sub, w - 110.0, false);
                         pref(ui, t, "Archive manager written in Rust", "No ads, no tracking. Pure Rust, no Java", None);
                         pref(ui, t, "Creates", "7z, zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst, tar.lz, tar.lz4, gzip, bzip2, xz, zstd, lzip, lz4", None);

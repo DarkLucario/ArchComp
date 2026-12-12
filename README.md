@@ -1,4 +1,4 @@
-# Archbox 1.0.0
+# ArchComp 1.0.0
 
 Rust Android file and archive manager for touch, mouse and controllers. Android 11+, arm64-v8a. No ads, tracking or INTERNET permission.
 
@@ -21,6 +21,6 @@ FastLZMA2 is available through a safe Rust implementation. Both owned encoder cr
 
 Recycle Bin Undo is session-only. Filesystem permissions and cross-app drag-and-drop depend on the Android version and the other app. Cloud integration is deferred.
 
-AutoComp ROM outputs are write-only in Archbox; browse and extract CSO, CHD, and RVZ with a compatible tool. CD CHD creation needs a CUE file with its referenced track files beside it.
+AutoComp ROM outputs are write-only in ArchComp; browse and extract CSO, CHD, and RVZ with a compatible tool. CD CHD creation needs a CUE file with its referenced track files beside it.
 
 This source distribution uses the Android application identifier `org.archcomp.archbox`. Signing credentials, local screenshots, build caches and machine-specific paths are excluded from the distributable source.

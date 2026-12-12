@@ -24,17 +24,17 @@ if ($LASTEXITCODE -ne 0) { throw 'No ready Android device is selected.' }
 if ($LASTEXITCODE -ne 0) { throw 'APK installation failed.' }
 & $adbPath @adbArgs shell am force-stop org.archcomp.archbox
 & $adbPath @adbArgs shell am start -W -n org.archcomp.archbox/.ArchBoxActivity
-if ($LASTEXITCODE -ne 0) { throw 'Archbox activity did not start.' }
+if ($LASTEXITCODE -ne 0) { throw 'ArchComp activity did not start.' }
 
 $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
 do {
     $appProcessId = (& $adbPath @adbArgs shell pidof org.archcomp.archbox 2>$null | Out-String).Trim()
     if ($appProcessId) {
-        Write-Output "Archbox stayed running after launch (PID $appProcessId)."
+        Write-Output "ArchComp stayed running after launch (PID $appProcessId)."
         exit 0
     }
     Start-Sleep -Milliseconds 500
 } while ([DateTime]::UtcNow -lt $deadline)
 
 & $adbPath @adbArgs logcat -d -t 300
-throw "Archbox did not remain running for $WaitSeconds seconds. Recent device logs are shown above."
+throw "ArchComp did not remain running for $WaitSeconds seconds. Recent device logs are shown above."
