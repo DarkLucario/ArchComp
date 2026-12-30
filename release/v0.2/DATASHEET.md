@@ -54,6 +54,22 @@ Seconds to compress each sample on a 4-core x86-64 Linux machine, one conversion
 CD audio takes the same time although it now also tries FLAC. RVZ gains less on full-size discs, because v0.1 already
 used every core there.
 
+### Against the standard tools
+
+Single runs on the same machine, so treat small gaps as equal. v0.2 beats the strongest settings on four of eight
+samples. The usual settings favor speed and are often much faster, but give larger files.
+
+| Format | Sample | Standard tool, usual | Standard tool, strongest | v0.2 |
+| --- | --- | ---: | ---: | ---: |
+| CSO | PSP disc | 0.07 s | 24.48 s | 2.91 s |
+| CHD (CD) | CD data track | 1.88 s | 2.43 s | 1.53 s |
+| CHD (CD) | CD audio track | 0.47 s | 0.52 s | 0.93 s |
+| CHD (DVD) | DVD disc | 4.89 s | 6.78 s | 4.10 s |
+| RVZ | GameCube disc without padding | 0.17 s | 4.46 s | 4.97 s |
+| RVZ | GameCube disc, one third padding | 0.15 s | 3.95 s | 5.31 s |
+| ZIP | Cartridge ROM | 0.21 s | 7.55 s | 4.68 s |
+| 7z | Four ROM revisions | 1.94 s | 2.45 s | 6.79 s |
+
 ## Method
 
 | Format | Usual settings | Strongest tested |
@@ -72,4 +88,4 @@ its input: CHD with chdman, RVZ with dolphin-tool, ZIP and 7z with 7-Zip, and CS
 run on a device.
 
 The standard-tool sizes are those of the [v0.1 datasheet](../v0.1/DATASHEET.md). [`datasheet.csv`](datasheet.csv) has
-the figures of both main tables. To reproduce them, run [`tests/compare_tools.py`](../../tests/compare_tools.py).
+the sizes and the v0.1 and v0.2 times. To reproduce them, run [`tests/compare_tools.py`](../../tests/compare_tools.py).
