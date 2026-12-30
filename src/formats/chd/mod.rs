@@ -1,154 +1,45 @@
-//! CHD v5 encoding for CD (CUE + BIN) and DVD (ISO) images.
+//! CHD v5 containers for CD (CUE + BIN) and DVD (ISO) images.
 
 use std::{
-    collections::hash_map::DefaultHasher,
-    fs::File,
-    hash::{Hash, Hasher},
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
-    path::Path,
-    sync::Arc,
+    collections::{hash_map::Entry as MapEntry, HashMap},
+    io::{self, Seek, SeekFrom, Write},
 };
 
-use lzma_rust2::{LzmaOptions, LzmaWriter};
 use sha1::{Digest, Sha1};
 
-use crate::{deflate::Deflater, invalid, progress::PassProgress, workers};
+use crate::{progress::Progress, workers};
 
+mod cd;
 mod cue;
+mod dvd;
+mod ecc;
+mod flac;
 mod map;
 
+pub use cd::encode_cd;
 pub use cue::cue_files;
+pub use dvd::encode_dvd;
 use map::{crc16, BitWriter};
 
 const HEADER: u64 = 124;
-const CD_UNIT: usize = 2448;
-const DVD_UNIT: usize = 2048;
-const CD_HUNK: usize = CD_UNIT * 8;
-const DEFLATE: u8 = 0;
-const LZMA: u8 = 1;
-const CD_DEFLATE: u8 = 2;
-const CD_LZMA: u8 = 3;
+const BATCH_SIZE: usize = 16 * 1024 * 1024;
+const CODEC_SLOTS: usize = 4;
+// Hunk kinds below `STORED` are positions in the codec list.
 const STORED: u8 = 4;
 const SELF_REFERENCE: u8 = 5;
-const RECENT_HUNKS: usize = 32;
 
-struct CdTrack {
-    input: BufReader<File>,
-    audio: bool,
-    sector: usize,
-    frames: u64,
-    padding: u64,
-}
-
-pub fn encode_cd(
-    path: &Path,
-    output: &mut (impl Write + Seek),
-    progress: &mut PassProgress<'_>,
-) -> io::Result<()> {
-    let tracks = cue::parse(path)?;
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut metadata = Vec::new();
-    let mut readers = Vec::new();
-    let mut logical = 0u64;
-    for (i, track) in tracks.iter().enumerate() {
-        let input = File::open(folder.join(&track.file))?;
-        let size = input.metadata()?.len();
-        if size % track.sector as u64 != 0 {
-            return Err(invalid("A CUE track file ends in a partial sector."));
-        }
-        let start = track.index.unwrap();
-        let total = size / track.sector as u64;
-        let end = match tracks.get(i + 1).filter(|next| next.file == track.file) {
-            Some(next) if next.sector == track.sector => next.index.unwrap(),
-            Some(_) => {
-                return Err(invalid("Mixed sector sizes in one CUE track file are unsupported."))
-            }
-            None => total,
-        };
-        if i == 0 || tracks[i - 1].file != track.file {
-            if start != 0 || tracks[..i].iter().any(|previous| previous.file == track.file) {
-                return Err(invalid(
-                    "Each CUE track file must start at INDEX 01 00:00:00 and be used contiguously.",
-                ));
-            }
-        }
-        if end <= start || end > total {
-            return Err(invalid("CUE indexes fall outside their track file."));
-        }
-        let frames = end - start;
-        let padding = frames.next_multiple_of(4) - frames;
-        logical = logical
-            .checked_add((frames + padding) * CD_UNIT as u64)
-            .ok_or_else(|| invalid("CD image is too large."))?;
-        if logical > 2 * 1024 * 1024 * 1024 {
-            return Err(invalid("CD image exceeds 2 GiB."));
-        }
-        let mut input = BufReader::new(input);
-        input.seek(SeekFrom::Start(start * track.sector as u64))?;
-        readers.push(CdTrack {
-            input,
-            audio: track.mode == "AUDIO",
-            sector: track.sector,
-            frames,
-            padding,
-        });
-        let tag = format!(
-            "TRACK:{} TYPE:{} SUBTYPE:NONE FRAMES:{} PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0",
-            i + 1,
-            track.mode,
-            frames
-        );
-        metadata.push((*b"CHT2", tag.into_bytes()));
-    }
-
-    let mut readers = readers.iter_mut();
-    let mut current = readers.next();
-    encode(logical, CD_UNIT, CD_HUNK, true, &metadata, output, progress, |hunk| {
-        for frame in hunk.chunks_exact_mut(CD_UNIT) {
-            while current.as_ref().is_some_and(|track| track.frames == 0 && track.padding == 0) {
-                current = readers.next();
-            }
-            if let Some(track) = current.as_mut() {
-                if track.frames > 0 {
-                    let sector = &mut frame[..track.sector];
-                    track.input.read_exact(sector)?;
-                    if track.audio {
-                        for sample in sector.chunks_exact_mut(2) {
-                            sample.swap(0, 1);
-                        }
-                    }
-                    track.frames -= 1;
-                } else {
-                    track.padding -= 1;
-                }
-            }
-        }
-        Ok(())
-    })
-}
-
-pub fn encode_dvd(
-    path: &Path,
-    output: &mut (impl Write + Seek),
+struct Layout<'a> {
+    logical: u64,
+    unit: usize,
     hunk_size: usize,
-    maximum: bool,
-    progress: &mut PassProgress<'_>,
-) -> io::Result<()> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
-    if size == 0 || size % DVD_UNIT as u64 != 0 || size > 16 * 1024 * 1024 * 1024 {
-        return Err(invalid(
-            "DVD CHD expects a nonempty ISO of whole 2048-byte sectors up to 16 GiB.",
-        ));
-    }
-    let mut input = BufReader::new(file);
-    let mut remaining = size;
-    encode(size, DVD_UNIT, hunk_size, maximum, &[(*b"DVD ", vec![0])], output, progress, |hunk| {
-        let count = remaining.min(hunk.len() as u64) as usize;
-        input.read_exact(&mut hunk[..count])?;
-        remaining -= count as u64;
-        Ok(())
-    })
+    codecs: &'a [&'static [u8; 4]],
+    metadata: &'a [([u8; 4], Vec<u8>)],
+}
+
+/// Compresses hunks with the codecs of one [`Layout`].
+trait Compress {
+    /// Returns the position of the codec used and its output.
+    fn compress(&mut self, hunk: &[u8]) -> io::Result<(u8, Vec<u8>)>;
 }
 
 #[derive(Clone, Copy)]
@@ -159,47 +50,14 @@ struct Entry {
     reference: u32,
 }
 
-fn raw_lzma(bytes: &[u8], options: &LzmaOptions) -> io::Result<Vec<u8>> {
-    let mut encoder = LzmaWriter::new_no_header(Vec::new(), options, false)?;
-    encoder.write_all(bytes)?;
-    encoder.finish()
-}
-
-fn cd_blocks(
-    hunk: &[u8],
-    deflater: &mut Deflater,
-    options: &LzmaOptions,
-) -> io::Result<(u8, Vec<u8>)> {
-    let frames = hunk.len() / CD_UNIT;
-    let mut data = Vec::with_capacity(frames * 2352);
-    let mut subcode = Vec::with_capacity(frames * 96);
-    for frame in hunk.chunks_exact(CD_UNIT) {
-        let (sector, subchannel) = frame.split_at(2352);
-        data.extend_from_slice(sector);
-        subcode.extend_from_slice(subchannel);
-    }
-    let lzma = raw_lzma(&data, options)?;
-    let deflate = deflater.encode(&data)?;
-    let (kind, base) =
-        if lzma.len() < deflate.len() { (CD_LZMA, lzma.as_slice()) } else { (CD_DEFLATE, deflate) };
-    // CD hunks have eight frames. The zero ECC flag byte keeps every original sector byte.
-    let mut encoded = vec![0];
-    encoded.extend_from_slice(&(base.len() as u16).to_be_bytes());
-    encoded.extend_from_slice(base);
-    encoded.extend_from_slice(deflater.encode(&subcode)?);
-    Ok((kind, encoded))
-}
-
-fn encode(
-    logical: u64,
-    unit: usize,
-    hunk_size: usize,
-    maximum: bool,
-    metadata: &[([u8; 4], Vec<u8>)],
+fn encode<C: Compress + 'static>(
+    layout: Layout<'_>,
     output: &mut (impl Write + Seek),
-    progress: &mut PassProgress<'_>,
+    progress: &mut Progress<'_>,
+    new_compressor: impl Fn() -> C + Clone + Send + 'static,
     mut read_hunk: impl FnMut(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<()> {
+    let Layout { logical, unit, hunk_size, codecs, metadata } = layout;
     output.seek(SeekFrom::Start(HEADER))?;
     let mut metadata_hashes = Vec::new();
     for (i, (tag, bytes)) in metadata.iter().enumerate() {
@@ -221,100 +79,49 @@ fn encode(
     let data_start = output.stream_position()?;
     let count = logical.div_ceil(hunk_size as u64);
     let mut entries = Vec::with_capacity(count as usize);
-    let mut recent: Vec<Option<(u64, Arc<Vec<u8>>, u32)>> = vec![None; RECENT_HUNKS];
-    let mut zero_index = None;
+    // A SHA-1 match stands for equal bytes, as it does in the format itself.
+    let mut seen: HashMap<[u8; 20], u32> = HashMap::new();
     let mut raw_hash = Sha1::new();
     let mut map_crc = 0xffff;
     let mut offset = data_start;
     progress.begin(logical);
-    const HUNKS_PER_BATCH: usize = workers::LIMIT * 8;
-    for start in (0..count).step_by(HUNKS_PER_BATCH) {
+    let hunks_per_batch = (BATCH_SIZE / hunk_size).max(workers::LIMIT);
+    for start in (0..count).step_by(hunks_per_batch) {
         let mut hunks = Vec::new();
-        for index in start..count.min(start + HUNKS_PER_BATCH as u64) {
+        for index in start..count.min(start + hunks_per_batch as u64) {
             let mut hunk = vec![0; hunk_size];
             read_hunk(&mut hunk)?;
             let length = (logical - index * hunk_size as u64).min(hunk_size as u64) as usize;
             raw_hash.update(&hunk[..length]);
-            let is_zero = hunk.iter().all(|&byte| byte == 0);
-            let mut hasher = DefaultHasher::new();
-            hunk.hash(&mut hasher);
-            let hash = hasher.finish();
-            let cache_slot = (hash as usize) % RECENT_HUNKS;
-            let reference = if is_zero {
-                zero_index
-            } else {
-                recent[cache_slot].as_ref().and_then(|(seen_hash, bytes, prior_index)| {
-                    (*seen_hash == hash && bytes.as_ref() == &hunk).then_some(*prior_index)
-                })
-            };
-            let source = if let Some(reference) = reference {
-                Err(reference)
-            } else {
-                let hunk = Arc::new(hunk);
-                if is_zero {
-                    zero_index = Some(index as u32);
-                } else {
-                    recent[cache_slot] = Some((hash, Arc::clone(&hunk), index as u32));
+            let source = match seen.entry(Sha1::digest(&hunk).into()) {
+                MapEntry::Occupied(prior) => Err(*prior.get()),
+                MapEntry::Vacant(slot) => {
+                    slot.insert(index as u32);
+                    Ok(hunk)
                 }
-                Ok(hunk)
             };
             hunks.push((length, source));
         }
+        let new_compressor = new_compressor.clone();
         workers::ordered(
             hunks,
-            move || {
-                let mut options = LzmaOptions::with_preset(9);
-                options.dict_size = hunk_size.next_power_of_two() as u32;
-                options.nice_len = 273;
-                (
-                    Deflater::new(8, hunk_size),
-                    (unit == CD_UNIT).then(|| Deflater::new(9, hunk_size)),
-                    options,
-                )
-            },
-            move |(deflater, cd_deflater, lzma_options), (length, source)| {
+            new_compressor,
+            |compressor, (length, source)| {
                 let hunk = match source {
                     Ok(hunk) => hunk,
                     Err(reference) => {
-                        return Ok((
-                            length,
-                            Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference },
-                            Vec::new(),
-                        ))
+                        let entry = Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference };
+                        return Ok((length, entry, Vec::new()));
                     }
                 };
-                let compressed = deflater.encode(&hunk)?;
-                let lzma = if maximum {
-                    // CHD uses raw LZMA1 with default lc/lp/pb and a known decoded length.
-                    raw_lzma(&hunk, lzma_options)?
-                } else {
-                    Vec::new()
-                };
-                let (mut kind, mut data) =
-                    if maximum && lzma.len() < compressed.len().min(hunk_size) {
-                        (LZMA, lzma.as_slice())
-                    } else if compressed.len() < hunk_size {
-                        (DEFLATE, compressed)
-                    } else {
-                        (STORED, hunk.as_slice())
-                    };
-                let cd = cd_deflater
-                    .as_mut()
-                    .map(|deflater| cd_blocks(&hunk, deflater, lzma_options))
-                    .transpose()?;
-                if let Some((cd_kind, cd_data)) = &cd {
-                    if cd_data.len() < data.len() {
-                        kind = *cd_kind;
-                        data = cd_data;
-                    }
+                let crc = crc16(0xffff, &hunk);
+                let (mut kind, mut data) = compressor.compress(&hunk)?;
+                if data.len() >= hunk.len() {
+                    (kind, data) = (STORED, hunk);
                 }
-                let entry = Entry {
-                    kind,
-                    size: data.len() as u32,
-                    crc: crc16(0xffff, &hunk),
-                    reference: 0,
-                };
-                Ok((length, entry, data.to_vec()))
+                let size = data.len() as u32;
+                let entry = Entry { kind, size, crc, reference: 0 };
+                Ok((length, entry, data))
             },
             |(length, entry, data)| {
                 output.write_all(&data)?;
@@ -372,9 +179,9 @@ fn encode(
     output.write_all(b"MComprHD")?;
     output.write_all(&(HEADER as u32).to_be_bytes())?;
     output.write_all(&5u32.to_be_bytes())?;
-    output.write_all(b"zlib")?;
-    output.write_all(if maximum { b"lzma" } else { &[0; 4] })?;
-    output.write_all(if unit == CD_UNIT { b"cdzlcdlz" } else { &[0; 8] })?;
+    for slot in 0..CODEC_SLOTS {
+        output.write_all(codecs.get(slot).copied().unwrap_or(&[0; 4]))?;
+    }
     output.write_all(&logical.to_be_bytes())?;
     output.write_all(&map_offset.to_be_bytes())?;
     output.write_all(&HEADER.to_be_bytes())?;

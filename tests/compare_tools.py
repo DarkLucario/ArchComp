@@ -1,9 +1,10 @@
 """Compare output sizes with the usual tool for each format, and check that every file decodes.
 
-Usage: python tests/compare_tools.py --cli CLI [--previous CLI] --payload FILE --report CSV
+Usage: python tests/compare_tools.py --cli CLI --previous CLI --payload FILE --report CSV [--baseline CSV]
 
 The payload supplies realistic program data. The published table uses the uncompressed
 node-v22.11.0-linux-x64.tar from nodejs.org. Needs numpy, chdman, maxcso, dolphin-tool, 7z and zip.
+--baseline takes the standard tools' sizes from an earlier report instead of running them again.
 """
 
 import argparse
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -192,48 +194,64 @@ def decodes(mode, output, sources, scratch):
 
 
 def measure(root, case, column, command):
+    """Return the output size and the seconds that the tool took."""
     mode, sample, source, files, *_ = case
     suffix = "chd" if mode.startswith("chd") else mode
     name = f"{source}-{column}"
     output = root / f"{name}.{suffix}"
     command = [part.format(i=root / source, o=output) for part in command]
+    start = time.perf_counter()
     run = subprocess.run(command, capture_output=True, text=True)
+    seconds = time.perf_counter() - start
     if run.returncode or not output.exists():
         raise RuntimeError(f"{command} failed: {run.stdout[-500:]}{run.stderr[-500:]}")
     if not decodes(mode, output, [root / file for file in files], root / f"{name}.decoded"):
         raise AssertionError(f"{sample}: {column} output does not decode to its input")
     shutil.rmtree(root / f"{name}.decoded")
-    return output.stat().st_size
+    return output.stat().st_size, seconds
+
+
+def size_of(path):
+    return sum(file.stat().st_size for file in path.iterdir()) if path.is_dir() else path.stat().st_size
+
+
+def standard_sizes(root, baseline):
+    """Return the usual and strongest sizes for each sample."""
+    if baseline:
+        with baseline.open(newline="") as file:
+            return {row["sample"]: (int(row["uncompressed"]), int(row["standard_default"]),
+                                    int(row["standard_strongest"])) for row in csv.DictReader(file)}
+    with ThreadPoolExecutor(3) as pool:
+        pending = {case[1]: [pool.submit(measure, root, case, column, command)
+                             for column, command in zip(("default", "strongest"), case[4:])] for case in cases()}
+        return {case[1]: (sum(size_of(root / file) for file in case[3]),
+                          *(future.result()[0] for future in pending[case[1]])) for case in cases()}
 
 
 def main(args):
+    table = []
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         make_fixtures(root, args.payload.read_bytes())
-        builds = {"archcomp": args.cli}
-        if args.previous:
-            builds["archcomp_first_release"] = args.previous
-        with ThreadPoolExecutor(3) as pool:
-            rows = []
-            for case in cases():
-                commands = {"standard_default": case[4], "standard_strongest": case[5]}
-                commands.update({key: [str(cli.resolve()), case[0], "{i}", "{o}"] for key, cli in builds.items()})
-                files = [root / file for file in case[3]]
-                size = sum(sum(p.stat().st_size for p in f.iterdir()) if f.is_dir() else f.stat().st_size for f in files)
-                rows.append((case, size, {key: pool.submit(measure, root, case, key, c) for key, c in commands.items()}))
-            columns = ["format", "sample", "uncompressed", "standard_default", "standard_strongest",
-                       *reversed(builds), "archcomp_vs_default_percent", "archcomp_vs_strongest_percent"]
-            table = []
-            for case, size, pending in rows:
-                row = {"format": case[0], "sample": case[1], "uncompressed": size}
-                row.update({key: future.result() for key, future in pending.items()})
-                for other in ("default", "strongest"):
-                    change = 100 * (row["archcomp"] / row[f"standard_{other}"] - 1)
-                    row[f"archcomp_vs_{other}_percent"] = f"{change:+.2f}"
-                table.append(row)
-                print(row, flush=True)
+        standard = standard_sizes(root, args.baseline)
+        for case in cases():
+            size, default, strongest = standard[case[1]]
+            assert size == sum(size_of(root / file) for file in case[3]), "The baseline used another payload."
+            row = {"format": case[0], "sample": case[1], "uncompressed": size,
+                   "standard_default": default, "standard_strongest": strongest}
+            # One at a time, because each build uses every core.
+            for column, cli in (("previous", args.previous), ("archcomp", args.cli)):
+                command = [str(cli.resolve()), case[0], "{i}", "{o}"]
+                row[column], row[f"{column}_seconds"] = measure(root, case, column, command)
+            for other in ("default", "strongest"):
+                row[f"vs_{other}_percent"] = f"{100 * (row['archcomp'] / row[f'standard_{other}'] - 1):+.2f}"
+            row["speedup"] = f"{row['previous_seconds'] / row['archcomp_seconds']:.1f}"
+            for column in ("previous_seconds", "archcomp_seconds"):
+                row[column] = f"{row[column]:.2f}"
+            table.append(row)
+            print(row, flush=True)
     with args.report.open("w", newline="") as file:
-        writer = csv.DictWriter(file, columns, lineterminator="\n")
+        writer = csv.DictWriter(file, table[0], lineterminator="\n")
         writer.writeheader()
         writer.writerows(table)
 
@@ -241,7 +259,8 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cli", type=Path, required=True)
-    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path)
     main(parser.parse_args())

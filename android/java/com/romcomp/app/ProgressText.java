@@ -8,15 +8,15 @@ final class ProgressText {
 
     private ProgressText() {}
 
-    static int barValue(int pass, int passes, long done, long total) {
+    static int barValue(long done, long total) {
         double fraction = total > 0 ? done / (double) total : 1;
-        return (int) Math.min(MAX - 1, (pass - 1 + fraction) * MAX / passes);
+        return (int) Math.min(MAX - 1, fraction * MAX);
     }
 
-    static String status(String label, int pass, int passes, long done, long total) {
-        String phase = pass > passes ? "Storing" : total <= 0 ? "Finishing" : "Compressing";
+    static String status(String label, long done, long total) {
+        String phase = total <= 0 ? "Finishing" : "Compressing";
         return phase + " " + label + " · " + String.format(Locale.getDefault(),
-            "%.1f%%", barValue(pass, passes, done, total) / 10.0);
+            "%.1f%%", barValue(done, total) / 10.0);
     }
 
     static String error(Exception error) {

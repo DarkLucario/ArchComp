@@ -42,10 +42,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_BATCH_FILES = 4;
     private static final int PICK_BATCH_CUE_FOLDER = 5;
     private static final int PICK_BATCH_OUTPUT = 6;
-    private static final int PICK_BG_BATCH_FILES = 7;
-    private static final int PICK_BG_BATCH_CUE_FOLDER = 8;
-    private static final int PICK_BG_BATCH_OUTPUT = 9;
-    private static final int REQUEST_NOTIFICATIONS = 10;
+    private static final int REQUEST_NOTIFICATIONS = 7;
 
     private Spinner formats;
     private TextView status;
@@ -119,7 +116,7 @@ public final class MainActivity extends Activity {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         content.addView(formatControl, controlLayout(0));
         choose = addButton(content, "Choose input", this::chooseInput);
-        batch = addButton(content, "Batch compress", this::chooseBatch);
+        batch = addButton(content, "Batch compress", () -> chooseBatch(false));
         backgroundBatch = addButton(content, "Background batch", () -> chooseBatch(true));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(ProgressText.MAX);
@@ -220,10 +217,6 @@ public final class MainActivity extends Activity {
         return conversion == null ? Conversion.PSP : conversion;
     }
 
-    private void chooseBatch() {
-        chooseBatch(false);
-    }
-
     private void chooseBatch(boolean background) {
         if (background && Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -243,11 +236,10 @@ public final class MainActivity extends Activity {
         pickedFormat = selectedConversion().format;
         if ("chd-cd".equals(pickedFormat)) {
             status.setText("Choose a folder containing the CUE files and their tracks.");
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
-                background ? PICK_BG_BATCH_CUE_FOLDER : PICK_BATCH_CUE_FOLDER);
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BATCH_CUE_FOLDER);
         } else {
             status.setText("Select the files to compress.");
-            chooseFiles(background ? PICK_BG_BATCH_FILES : PICK_BATCH_FILES, true);
+            chooseFiles(PICK_BATCH_FILES, true);
         }
     }
 
@@ -282,7 +274,7 @@ public final class MainActivity extends Activity {
         status.setText("Choose where to save " + files.size() + " compressed files.");
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        startActivityForResult(intent, batchInBackground ? PICK_BG_BATCH_OUTPUT : PICK_BATCH_OUTPUT);
+        startActivityForResult(intent, PICK_BATCH_OUTPUT);
     }
 
     private void chooseOutput() {
@@ -296,8 +288,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) {
-            if ((request >= PICK_BATCH_FILES && request <= PICK_BATCH_OUTPUT)
-                    || (request >= PICK_BG_BATCH_FILES && request <= PICK_BG_BATCH_OUTPUT)) {
+            if (request >= PICK_BATCH_FILES && request <= PICK_BATCH_OUTPUT) {
                 batchFiles = null;
                 batchCueFolder = null;
                 status.setText("Batch selection canceled.");
@@ -305,11 +296,10 @@ public final class MainActivity extends Activity {
             return;
         }
         Uri uri = data.getData();
-        if (uri != null && (request == PICK_BATCH_CUE_FOLDER || request == PICK_BG_BATCH_CUE_FOLDER
-                || request == PICK_BATCH_OUTPUT || request == PICK_BG_BATCH_OUTPUT)) {
+        if (uri != null && (request == PICK_BATCH_CUE_FOLDER || request == PICK_BATCH_OUTPUT)) {
             persistGrant(uri, data.getFlags());
         }
-        if (request == PICK_BATCH_FILES || request == PICK_BG_BATCH_FILES) {
+        if (request == PICK_BATCH_FILES) {
             for (Uri selected : selectedFiles(data)) persistGrant(selected, data.getFlags());
         }
         switch (request) {
@@ -332,15 +322,12 @@ public final class MainActivity extends Activity {
                 if (uri != null && pending != null) saveTo(uri);
                 break;
             case PICK_BATCH_FILES:
-            case PICK_BG_BATCH_FILES:
                 chooseBatchOutput(selectedFiles(data), null);
                 break;
             case PICK_BATCH_CUE_FOLDER:
-            case PICK_BG_BATCH_CUE_FOLDER:
                 if (uri != null) pickCue(uri, true);
                 break;
             case PICK_BATCH_OUTPUT:
-            case PICK_BG_BATCH_OUTPUT:
                 if (uri != null && batchFiles != null) startBatch(uri, batchFiles, batchCueFolder);
                 batchFiles = null;
                 batchCueFolder = null;
@@ -422,9 +409,9 @@ public final class MainActivity extends Activity {
             try {
                 RomCompressor.Staged staged = new RomCompressor(getApplicationContext()).compress(format, items, name, siblings,
                     (file, copied, total) -> showCopy(InputStaging.status(file, copied, total), copied, total),
-                    (pass, passes, done, total) -> showCompression(
-                        ProgressText.status(name, pass, passes, done, total),
-                        ProgressText.barValue(pass, passes, done, total)));
+                    (done, total) -> showCompression(
+                        ProgressText.status(name, done, total),
+                        ProgressText.barValue(done, total)));
                 runOnUiThread(() -> {
                     if (isDestroyed()) {
                         // No screen is left to save or discard this file.

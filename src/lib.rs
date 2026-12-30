@@ -5,12 +5,13 @@
 
 use std::{
     fs::File,
-    io::{self, BufReader},
+    io::{self, BufReader, BufWriter},
     path::Path,
 };
 
 mod deflate;
 mod formats;
+mod lzma;
 mod output;
 mod progress;
 mod workers;
@@ -18,15 +19,12 @@ mod workers;
 #[cfg(target_os = "android")]
 mod android;
 
-use formats::{archive, chd, cso, rvz};
-use output::{compare_archives, keep_smaller, replace_if_smaller, write_output};
-use progress::{PassProgress, ProgressCallback};
+use formats::{chd, cso, rvz, sevenz, zip};
+use output::{encode_both, replace_if_smaller, write_output};
+use progress::{Progress, ProgressCallback};
 
-const ZIP_FAST_LEVEL: i64 = 7;
-/// Levels above 9 select Zopfli in the `zip` crate.
-const ZIP_MAXIMUM_LEVEL: i64 = 24;
-const DVD_SMALL_HUNK: usize = 16 * 1024;
-const DVD_LARGE_HUNK: usize = 256 * 1024;
+/// LZMA models tried for 7z. Text and 8-bit code suit the first, and 32-bit code the second.
+const SEVENZ_MODELS: [lzma::Model; 2] = [[4, 0], [2, 2]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -68,57 +66,42 @@ fn encode_with_progress(
     output: &Path,
     report: Option<ProgressCallback<'_>>,
 ) -> io::Result<()> {
-    let passes = if format == Format::ChdDvd { 2 } else { 1 };
-    let mut pass = PassProgress::new(report, passes);
     if format == Format::SevenZ {
-        archive::check_output_folder(input, output)?;
+        sevenz::check_output_folder(input, output)?;
     }
+    let mut progress = Progress::new(report);
     write_output(output, |writer| match format {
-        Format::Zip => encode_zip(input, output, writer, &mut pass),
-        Format::SevenZ => compare_archives(input, output, writer, &mut pass, archive::sevenz),
-        Format::Cso => {
-            cso::encode(BufReader::with_capacity(256 * 1024, File::open(input)?), writer, &mut pass)
+        Format::Zip => encode_zip(input, writer, &mut progress),
+        Format::SevenZ => {
+            encode_both(input, output, writer, &mut progress, SEVENZ_MODELS, sevenz::encode)
         }
-        Format::ChdCd => chd::encode_cd(input, writer, &mut pass),
-        Format::ChdDvd => {
-            chd::encode_dvd(input, writer, DVD_SMALL_HUNK, false, &mut pass)?;
-            pass.start_pass(2);
-            keep_smaller(writer, output, |candidate| {
-                chd::encode_dvd(input, candidate, DVD_LARGE_HUNK, true, &mut pass)
-            })
-        }
-        Format::Rvz => rvz::encode(BufReader::new(File::open(input)?), writer, &mut pass),
+        Format::Cso => cso::encode(open(input)?, writer, &mut progress),
+        Format::ChdCd => chd::encode_cd(input, writer, &mut progress),
+        Format::ChdDvd => chd::encode_dvd(open(input)?, writer, &mut progress),
+        Format::Rvz => rvz::encode(open(input)?, writer, &mut progress),
     })
+}
+
+fn open(input: &Path) -> io::Result<BufReader<File>> {
+    Ok(BufReader::with_capacity(256 * 1024, File::open(input)?))
 }
 
 fn encode_zip(
     input: &Path,
-    output: &Path,
-    writer: &mut io::BufWriter<File>,
-    pass: &mut PassProgress<'_>,
+    writer: &mut BufWriter<File>,
+    progress: &mut Progress<'_>,
 ) -> io::Result<()> {
-    compare_archives(input, output, writer, pass, |input, output, maximum, progress| {
-        archive::zip(
-            input,
-            output,
-            Some(if maximum { ZIP_MAXIMUM_LEVEL } else { ZIP_FAST_LEVEL }),
-            progress,
-        )
-    })?;
-    if archive::is_zip(input) {
-        // The baseline pass has already verified all of the original entries.
-        replace_if_smaller(writer, &mut File::open(input)?)
-    } else if input.metadata()?.len() < writer.get_ref().metadata()?.len() {
-        pass.start_pass(2);
-        keep_smaller(writer, output, |candidate| archive::zip(input, candidate, None, pass))
-    } else {
-        Ok(())
+    zip::encode(input, writer, progress)?;
+    if zip::is_zip(input) {
+        // Every entry has been read and checked, so the original is safe to keep.
+        replace_if_smaller(writer, &mut File::open(input)?)?;
     }
+    Ok(())
 }
 
 #[cfg(all(target_os = "android", feature = "direct-read-probe"))]
 fn encode_rvz_file(input: File, output: &Path, report: ProgressCallback<'_>) -> io::Result<()> {
-    let mut pass = PassProgress::new(Some(report), 1);
+    let mut pass = Progress::new(Some(report));
     write_output(output, |writer| rvz::encode(BufReader::new(input), writer, &mut pass))
 }
 

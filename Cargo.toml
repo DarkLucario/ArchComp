@@ -1,8 +1,9 @@
 [package]
 name = "rom-compressor"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lossless ROM and disc-image compressor for CSO, CHD, RVZ, ZIP and 7z"
+license = "MIT"
 publish = false
 
 [lib]
@@ -12,13 +13,16 @@ crate-type = ["rlib", "cdylib"]
 direct-read-probe = []
 
 [dependencies]
+flacenc = { version = "0.5.1", default-features = false }
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 sha1 = "0.11"
 lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "encoder"] }
 tempfile = "3.27"
-zopfli = { version = "0.8", default-features = false, features = ["std"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
-sevenz-rust2 = { path = "vendor/sevenz-rust2", default-features = false, features = ["compress"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+# An independent reader for the archives that the encoder writes.
+sevenz-rust2 = { version = "0.24", default-features = false }
 
 [[bin]]
 name = "rom-compressor-cli"
@@ -26,3 +30,7 @@ path = "src/main.rs"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[profile.dev]
+# The encoders are too slow to test without optimization.
+opt-level = 2

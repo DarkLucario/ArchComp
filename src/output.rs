@@ -7,7 +7,7 @@ use std::{
     sync::mpsc,
 };
 
-use crate::{progress::PassProgress, workers};
+use crate::{progress::Progress, workers};
 
 const BUFFER_SIZE: usize = 256 * 1024;
 
@@ -34,13 +34,14 @@ fn temporary_candidate(path: &Path) -> io::Result<File> {
     tempfile::tempfile_in(folder)
 }
 
-/// Encodes a fast and a maximum-effort archive concurrently and keeps the smaller one.
-pub(crate) fn compare_archives(
+/// Encodes with two settings concurrently and keeps the smaller result.
+pub(crate) fn encode_both<T: Send + 'static>(
     input: &Path,
     path: &Path,
     output: &mut BufWriter<File>,
-    progress: &mut PassProgress<'_>,
-    encode: impl Fn(&Path, &mut BufWriter<File>, bool, &mut PassProgress<'_>) -> io::Result<()>
+    progress: &mut Progress<'_>,
+    settings: [T; 2],
+    encode: impl Fn(&Path, &mut BufWriter<File>, T, &mut Progress<'_>) -> io::Result<()>
         + Copy
         + Send
         + 'static,
@@ -51,16 +52,16 @@ pub(crate) fn compare_archives(
     let report_progress = progress.is_reporting();
     let (sender, receiver) = mpsc::channel();
     let mut pending = Vec::new();
-    for (index, file) in [primary, candidate].into_iter().enumerate() {
+    for (index, (file, setting)) in [primary, candidate].into_iter().zip(settings).enumerate() {
         let input = input.to_owned();
         let sender = sender.clone();
         pending.push(workers::submit(move || {
-            let mut report = |_, _, done, total| {
+            let mut report = |done, total| {
                 let _ = sender.send((index, done, total));
             };
-            let mut pass = PassProgress::new(report_progress.then_some(&mut report), 1);
+            let mut pass = Progress::new(report_progress.then_some(&mut report));
             let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-            encode(&input, &mut writer, index == 1, &mut pass)?;
+            encode(&input, &mut writer, setting, &mut pass)?;
             writer.into_inner().map_err(|error| error.into_error())
         })?);
     }
@@ -84,18 +85,6 @@ pub(crate) fn compare_archives(
     let candidate = finished.next().unwrap();
     baseline?;
     replace_if_smaller(output, &mut candidate?)
-}
-
-/// Encodes another candidate and replaces `output` with it when it is smaller.
-pub(crate) fn keep_smaller(
-    output: &mut BufWriter<File>,
-    path: &Path,
-    encode_candidate: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut candidate = BufWriter::with_capacity(BUFFER_SIZE, temporary_candidate(path)?);
-    encode_candidate(&mut candidate)?;
-    candidate.flush()?;
-    replace_if_smaller(output, candidate.get_mut())
 }
 
 pub(crate) fn replace_if_smaller(

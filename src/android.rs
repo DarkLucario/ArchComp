@@ -36,19 +36,14 @@ fn with_progress(
     encode: impl FnOnce(ProgressCallback<'_>) -> io::Result<()>,
 ) -> jstring {
     let mut callback_failed = false;
-    let result = encode(&mut |pass, passes, done, total| {
+    let result = encode(&mut |done, total| {
         if !callback_failed {
             callback_failed = env
                 .call_method(
                     &progress,
                     "onProgress",
-                    "(IIJJ)V",
-                    &[
-                        JValue::Int(pass as i32),
-                        JValue::Int(passes as i32),
-                        JValue::Long(done as i64),
-                        JValue::Long(total as i64),
-                    ],
+                    "(JJ)V",
+                    &[JValue::Long(done as i64), JValue::Long(total as i64)],
                 )
                 .is_err();
         }

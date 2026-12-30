@@ -30,18 +30,9 @@ enum Conversion {
 
     static Conversion restore(Bundle state) {
         String key = state.getString("conversionSelection");
-        if (key != null) {
-            for (Conversion option : values()) {
-                if (option.name().equals(key)) return option;
-            }
+        for (Conversion option : values()) {
+            if (option.name().equals(key)) return option;
         }
-        switch (state.getInt("formatSelection", 0)) {
-            case 1: return OTHER_DVD;
-            case 2: return OTHER_CD;
-            case 3: return GAMECUBE;
-            case 4: return ARCADE;
-            case 5: return SOLID_ARCHIVE;
-            default: return PSP;
-        }
+        return PSP;
     }
 }

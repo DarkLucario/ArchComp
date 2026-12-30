@@ -10,8 +10,8 @@ final class NativeEncoder {
     private static final String ERROR_PREFIX = "error: ";
 
     interface Progress {
-        /** A total of zero means the pass is finishing. An optional extra pass can exceed {@code passes}. */
-        void onProgress(int pass, int passes, long done, long total);
+        /** A total of zero means the encoder is finishing. */
+        void onProgress(long done, long total);
     }
 
     private NativeEncoder() {}

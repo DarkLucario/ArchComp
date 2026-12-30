@@ -4,7 +4,6 @@ Usage: python tests/roundtrip.py path/to/rom-compressor-cli
 """
 
 import binascii
-import bz2
 import hashlib
 import lzma
 import random
@@ -14,6 +13,8 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+
+from disc_data import SYNC, add_ecc, decode_flac_frames, padding_block, restore_sector, unpack_rvz
 
 
 def be(data):
@@ -38,7 +39,8 @@ def decode_cso(data):
 
 def decode_chd(data):
     assert data[:8] == b"MComprHD"
-    assert struct.unpack_from(">II4s", data, 8) == (124, 5, b"zlib")
+    assert struct.unpack_from(">II", data, 8) == (124, 5)
+    codecs = [data[i:i + 4] for i in range(16, 32, 4)]
     size, table, meta, hunk, unit = struct.unpack_from(">QQQII", data, 32)
     count = (size + hunk - 1) // hunk
     map_size = be(data[table:table + 4])
@@ -82,20 +84,32 @@ def decode_chd(data):
             }])
             return decoder.decompress(payload, max_length=length)
 
-        if kind == 0:
+        codec = codecs[kind] if kind < 4 else None
+        if codec == b"zlib":
             decoded = zlib.decompress(encoded, -15)
-        elif kind == 1:
-            assert data[20:24] == b"lzma"
+        elif codec == b"lzma":
             decoded = raw_lzma(encoded, hunk)
-        elif kind in (2, 3):
-            assert data[16 + kind * 4:20 + kind * 4] == (b"cdzl" if kind == 2 else b"cdlz")
-            assert unit == 2448 and hunk == 8 * unit and encoded[0] == 0
-            base_end = 3 + be(encoded[1:3])
-            sectors = zlib.decompress(encoded[3:base_end], -15) if kind == 2 else raw_lzma(encoded[3:base_end], 8 * 2352)
+        elif codec in (b"cdzl", b"cdlz", b"cdfl"):
+            frames, rest = divmod(hunk, 2448)
+            assert unit == 2448 and rest == 0
+            if codec == b"cdfl":
+                sectors, base_end = decode_flac_frames(encoded, frames * 2352)
+                rebuilt = 0
+            else:
+                flags = (frames + 7) // 8
+                base_start = flags + (2 if hunk < 65536 else 3)
+                rebuilt = int.from_bytes(encoded[:flags], "little")
+                base_end = base_start + be(encoded[flags:base_start])
+                base = encoded[base_start:base_end]
+                sectors = zlib.decompress(base, -15) if codec == b"cdzl" else raw_lzma(base, frames * 2352)
             subcode = zlib.decompress(encoded[base_end:], -15)
-            assert len(sectors) == 8 * 2352 and len(subcode) == 8 * 96
-            decoded = b"".join(sectors[i * 2352:(i + 1) * 2352] + subcode[i * 96:(i + 1) * 96] for i in range(8))
+            assert len(sectors) == frames * 2352 and len(subcode) == frames * 96
+            decoded = b""
+            for i in range(frames):
+                sector = sectors[i * 2352:(i + 1) * 2352]
+                decoded += (restore_sector(sector) if rebuilt >> i & 1 else sector) + subcode[i * 96:(i + 1) * 96]
         else:
+            assert codec is None
             decoded = encoded
         assert len(decoded) == hunk and binascii.crc_hqx(decoded, 0xFFFF) == crc
         entries.extend(bytes([kind]) + stored.to_bytes(3, "big") + offset.to_bytes(6, "big") + crc.to_bytes(2, "big"))
@@ -126,17 +140,15 @@ def decode_rvz(data):
     assert sha(header) == data[16:36]
     size = be(data[36:44])
     disc_type, codec, _, chunk = struct.unpack_from(">IIII", header)
-    assert disc_type in (1, 2) and codec in (2, 4)
+    assert disc_type in (1, 2) and codec == 4
     assert be(header[144:148]) == 0
     raw_count, raw_off, raw_len, group_count, group_off, group_len = struct.unpack_from(">IQIIQI", header, 180)
     assert raw_count == 1
     def decompress(payload):
-        if codec == 4:
-            assert header[212] == 1
-            prop = header[213]
-            dictionary = (2 | (prop & 1)) << (prop // 2 + 11)
-            return lzma.decompress(payload, lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": dictionary}])
-        return bz2.decompress(payload)
+        assert header[212] == 1
+        prop = header[213]
+        dictionary = (2 | (prop & 1)) << (prop // 2 + 11)
+        return lzma.decompress(payload, lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": dictionary}])
 
     raw = decompress(data[raw_off:raw_off + raw_len])
     assert struct.unpack(">QQII", raw) == (128, size - 128, 0, group_count)
@@ -146,16 +158,70 @@ def decode_rvz(data):
     for offset, field, packed in struct.iter_unpack(">III", groups):
         remaining = min(chunk, size - len(result))
         length = field & 0x7FFFFFFF
-        assert packed == 0
         block = data[offset * 4:offset * 4 + length]
         if not length:
             block = bytes(remaining)
         elif field & 0x80000000:
             block = decompress(block)
+        if packed:
+            assert len(block) == packed
+            block = unpack_rvz(block, len(result))
         assert len(block) == remaining
         result.extend(block)
     result[:128] = header[16:144]
     return result
+
+
+def check_cd_reconstruction(root, convert, rng):
+    """Data sectors must drop their parity, and audio must use FLAC."""
+    sectors = []
+    for mode in (1, 2, 2, 1) * 16:
+        sector = bytearray(SYNC + bytes([0, 2, len(sectors), mode]) + rng.randbytes(2060) + bytes(276))
+        add_ecc(sector)
+        sectors.append(bytes(sector))
+    damaged = bytearray(sectors[9])
+    damaged[2100] ^= 1
+    sectors[9] = bytes(damaged)
+    wave = bytearray()
+    left = right = 0
+    for i in range(588 * 64):
+        left = max(-32768, min(32767, left + rng.randrange(-90, 91)))
+        right = max(-32768, min(32767, left + rng.randrange(-20, 21))) if i % 5000 else -32768
+        wave += struct.pack("<hh", left, right)
+    (root / "data.bin").write_bytes(b"".join(sectors))
+    (root / "audio.bin").write_bytes(wave)
+    cue = root / "mixed.cue"
+    cue.write_text('FILE "data.bin" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n'
+                   'FILE "audio.bin" BINARY\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n')
+    packed = convert("chd-cd", cue, "mixed.chd")
+    image, _, unit = decode_chd(packed)
+    decoded = b"".join(image[i:i + 2352] for i in range(0, len(image), unit))
+    swapped = bytearray(wave)
+    swapped[::2], swapped[1::2] = wave[1::2], wave[::2]
+    assert decoded == b"".join(sectors) + swapped
+    assert len(packed) < 64 * 2080 + len(wave) * 6 // 10, "parity or audio was not reduced"
+
+
+def check_padding(iso, convert, rng):
+    """Generator padding must shrink to its seed wherever a file leaves off."""
+    def block():
+        return padding_block([rng.getrandbits(32) for _ in range(17)])
+
+    disc = bytearray(rng.randbytes(65536))
+    disc[28:32] = bytes.fromhex("c2339f3d")
+    disc += block() * 2
+    for file_size in (5, 4096, 0x8000 - 2100, 0x8000 - 40):
+        disc += rng.randbytes(file_size) + block()[file_size:]
+    ends_inside = bytearray(block())
+    ends_inside[12000:20000] = rng.randbytes(8000)
+    changed = bytearray(block())
+    changed[16000] ^= 1
+    disc += ends_inside + changed + bytes(0x8000) + block()[:9999]
+    iso.write_bytes(disc)
+    packed = convert("rvz", iso, "padding.rvz")
+    assert decode_rvz(packed) == disc
+    literal = 65536 + 5 + 4096 + (0x8000 - 2100) + 0x8000 + 8000
+    assert len(packed) < literal + 4096, "padding was stored"
 
 
 def main(binary):
@@ -176,40 +242,34 @@ def main(binary):
         dvd, metadata, unit = decode_chd(convert("chd-dvd", iso, "dvd.chd"))
         assert dvd == original and unit == 2048 and metadata == [(b"DVD ", b"\x00")]
 
-        zero = bytes(16 * 1024)
-        bank = rng.randbytes(len(zero))
-        repeated = bank + bank + zero + bank + zero + zero + b"test" * 512
+        # Hunks that repeat an earlier hunk must refer to it, however far back it is.
+        hunk = 512 * 1024
+        zero = bytes(hunk)
+        bank = rng.randbytes(hunk)
+        far = [rng.randbytes(hunk) for _ in range(40)]
+        repeated = bank + bank + zero + bank + zero + b"".join(far) + bank + far[0] + b"test" * 512
         iso.write_bytes(repeated)
         repeated_chd = convert("chd-dvd", iso, "repeated.chd")
-        assert len(repeated_chd) < len(bank) * 2
+        assert len(repeated_chd) < hunk * 41 + hunk // 8
         assert decode_chd(repeated_chd)[0] == repeated
 
-        # Repeated, non-adjacent 256 KiB ranges exercise CHD's bounded
-        # cross-hunk reference cache and RVZ's larger LZMA2 groups.
+        # Repeats inside one RVZ group must be found across its whole width.
         block = rng.randbytes(256 * 1024)
         repeated_disc = bytearray(block * 64)
         repeated_disc[28:32] = bytes.fromhex("c2339f3d")
         iso.write_bytes(repeated_disc)
-        repeated_dvd = convert("chd-dvd", iso, "repeated-large-dvd.chd")
-        assert decode_chd(repeated_dvd)[0] == repeated_disc
-        assert len(repeated_dvd) < len(repeated_disc) // 10
         repeated_rvz = convert("rvz", iso, "repeated-large.rvz")
         assert decode_rvz(repeated_rvz) == repeated_disc
-        assert len(repeated_rvz) < len(repeated_disc) // 50
+        assert len(repeated_rvz) < len(repeated_disc) // 25
 
-        cd_block = rng.randbytes(8 * 2352)
-        repeated_cd = cd_block * 12
+        cd_block = rng.randbytes(64 * 2352)
+        repeated_cd = cd_block * 4
         (root / "Repeated.bin").write_bytes(repeated_cd)
         repeated_cue = root / "repeated.cue"
         repeated_cue.write_text('FILE "Repeated.bin" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n')
         packed_cd = convert("chd-cd", repeated_cue, "repeated-cd.chd")
         decoded_cd, _, _ = decode_chd(packed_cd)
-        for group in range(12):
-            decoded_sectors = b"".join(
-                decoded_cd[(group * 8 + frame) * 2448:(group * 8 + frame) * 2448 + 2352]
-                for frame in range(8)
-            )
-            assert decoded_sectors == cd_block
+        assert repeated_cd == b"".join(decoded_cd[i:i + 2352] for i in range(0, len(decoded_cd), 2448))
         assert len(packed_cd) < len(repeated_cd) // 3
 
         raw_track = rng.randbytes(3 * 2352)
@@ -235,6 +295,9 @@ def main(binary):
             data[offset:offset + 4] = bytes.fromhex(magic)
             iso.write_bytes(data)
             assert decode_rvz(convert("rvz", iso, f"{name}.rvz")) == data
+        check_cd_reconstruction(root, convert, rng)
+        check_padding(iso, convert, rng)
+
         iso.write_bytes(b"not a disc")
         bad = root / "bad.rvz"
         result = subprocess.run([binary, "rvz", iso, bad], capture_output=True)

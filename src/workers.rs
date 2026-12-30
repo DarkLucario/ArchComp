@@ -57,7 +57,9 @@ pub(crate) fn result<T>(receiver: mpsc::Receiver<io::Result<T>>) -> io::Result<T
     receiver.recv().map_err(|_| io::Error::other("A compression worker stopped unexpectedly."))?
 }
 
-/// Compresses a bounded group in parallel and returns its results in input order.
+/// Compresses a bounded group in parallel and consumes the results in input order.
+///
+/// Workers take one item at a time, so a slow item does not hold back the others.
 pub(crate) fn ordered<T, U, S>(
     items: Vec<T>,
     init: impl Fn() -> S + Clone + Send + 'static,
@@ -68,24 +70,29 @@ where
     T: Send + 'static,
     U: Send + 'static,
 {
-    if items.is_empty() {
-        return Ok(());
-    }
-    let group_size = items.len().div_ceil(pool()?.size);
-    let mut items = items.into_iter();
+    let count = items.len();
+    let items = Arc::new(Mutex::new(items.into_iter().enumerate()));
     let mut pending = Vec::new();
-    while items.len() > 0 {
-        let group: Vec<_> = items.by_ref().take(group_size).collect();
-        let (init, encode) = (init.clone(), encode.clone());
+    for _ in 0..count.min(pool()?.size) {
+        let (items, init, encode) = (Arc::clone(&items), init.clone(), encode.clone());
         pending.push(submit(move || {
             let mut state = init();
-            group.into_iter().map(|item| encode(&mut state, item)).collect::<io::Result<Vec<_>>>()
+            let mut encoded = Vec::new();
+            loop {
+                let next = items.lock().unwrap().next();
+                let Some((index, item)) = next else { return Ok(encoded) };
+                encoded.push((index, encode(&mut state, item)?));
+            }
         })?);
     }
-    for group in pending {
-        for item in result(group)? {
-            consume(item)?;
+    let mut encoded: Vec<Option<U>> = (0..count).map(|_| None).collect();
+    for worker in pending {
+        for (index, item) in result(worker)? {
+            encoded[index] = Some(item);
         }
+    }
+    for item in encoded {
+        consume(item.ok_or_else(|| io::Error::other("A compression result is missing."))?)?;
     }
     Ok(())
 }

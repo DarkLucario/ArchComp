@@ -43,33 +43,38 @@ Android SDK platform 36, build-tools 36.0.0, NDK 27.2.12479018, a JDK, Python 3,
 This writes `build/AutoComp.apk`. The script signs it with a debug key that it creates at
 `build/debug.keystore`. Android accepts an update only if it is signed with the same key.
 
-The built v0.1 app is [`release/v0.1/AutoComp-0.1.0.apk`](release/v0.1/AutoComp-0.1.0.apk).
+The built v0.2 app is [`release/v0.2/AutoComp-0.2.0.apk`](release/v0.2/AutoComp-0.2.0.apk).
 
 ## Compression results
 
-The [v0.1 datasheet](release/v0.1/DATASHEET.md) compares each format with its usual tool. ArchComp makes smaller
-DVD CHD, unpadded RVZ and ZIP files. CD CHD files, and RVZ files of discs with padding, are larger than those from
-`chdman` and Dolphin.
+The [v0.2 datasheet](release/v0.2/DATASHEET.md) compares each format with its usual tool. On its samples, every format
+is smaller than the strongest settings tested, by 0.03% to 3.3%, and CSO and ZIP compress 7 to 8 times faster than in
+v0.1.
 
 ## Limits
 
 - CUE sheets need local `BINARY` tracks with a single `INDEX 01` each. Sheets with `INDEX 00`,
   `PREGAP` or `FLAGS` are rejected, so convert those with `chdman`.
 - CSO, DVD and RVZ inputs can be up to about 16 GiB. CD images can be up to 2 GiB.
+- Wii partitions are stored encrypted, so retail Wii discs compress very little. Dolphin decrypts them first, which
+  needs Nintendo's key.
+- CHD and RVZ use large blocks to save space. If a game loads slowly, convert it with smaller blocks in `chdman` or
+  Dolphin.
 - Recompressing a ZIP keeps the names and contents of its entries, but can drop timestamps and comments.
 
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| `src/lib.rs` | Public API and the encoding passes for each format |
-| `src/formats/` | One encoder per container: CSO, CHD, RVZ, ZIP and 7z |
-| `src/output.rs`, `progress.rs`, `workers.rs`, `deflate.rs` | Infrastructure shared by the encoders |
+| `src/lib.rs` | Public API: picks the encoder for each format |
+| `src/formats/` | One module per container: `cso`, `chd/`, `rvz/`, `zip/` and `sevenz` |
+| `src/deflate/` | Near-optimal Deflate encoder, used by CSO and ZIP |
+| `src/lzma.rs` | LZMA settings, used by CHD, RVZ and 7z |
+| `src/output.rs`, `progress.rs`, `workers.rs` | Output files, progress reports and the shared thread pool |
 | `src/android.rs` | JNI entry points, matched by `NativeEncoder.java` |
 | `android/java/` | App code; `MainActivity` and `RomsBatchService` share `BatchRunner` and `RomCompressor` |
 | `tests/` | CLI regression tests, an independent decoder, a comparison with standard tools, and on-device benchmarks in `android/` |
 | `release/` | Built app, checksums and datasheet for each release |
-| `vendor/` | Vendored crates and [how they differ from upstream](vendor/README.md) |
 | `docs/` | [Compression design and measurements](docs/compression-findings.md) |
 
 ## Tests
@@ -78,8 +83,13 @@ DVD CHD, unpadded RVZ and ZIP files. CD CHD files, and RVZ files of discs with p
 cargo test --locked
 ```
 
-The round-trip suite decodes every disc format in Python, without using the Rust code:
+These decode ZIP and 7z output with separate libraries. The round-trip suite decodes every disc format in Python,
+without using the Rust code:
 
 ```bash
 python tests/roundtrip.py target/release/rom-compressor-cli
 ```
+
+## License
+
+[MIT](LICENSE). The Rust dependencies listed in `Cargo.toml` keep their own licenses.

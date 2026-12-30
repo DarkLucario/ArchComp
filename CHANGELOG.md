@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- MIT license.
+- CD CHD leaves out error-correction bytes that a reader can recompute, and compresses audio with FLAC.
+- RVZ stores the pseudorandom padding of GameCube and Wii discs as seeds.
+
+### Changed
+
+- CSO and ZIP use a new Deflate encoder in place of Zopfli. It is 7 to 8 times faster, and ZIP uses every core.
+- Block sizes are now 156,672 bytes for CD CHD, 512 KiB for DVD CHD and 8 MiB for RVZ.
+- DVD CHD needs one pass in place of two, and refers to any earlier identical hunk, not only recent ones.
+- 7z is written directly, so the modified copies of `sevenz-rust2` and FastLZMA2 are gone from `vendor/`.
+- ZIP entries are dated 1980-01-01, so the same input always gives the same file.
+
 ## 0.1.0
 
 First numbered release. The version restarts at 0.1.0 and replaces the earlier 0.4.0 test build.

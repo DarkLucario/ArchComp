@@ -1,35 +1,58 @@
-# Compression Findings and Changes
+# Compression design and measurements
 
-## Summary
+All encoders are lossless. The [v0.2 datasheet](../release/v0.2/DATASHEET.md) has the current sizes and times. This page
+explains the choices behind them.
 
-The encoder changes target repeated data that the previous CHD and RVZ settings did not capture. They are lossless: the changes affect container grouping, back references, and compression settings, not the decoded bytes.
+## Deflate (CSO and ZIP)
 
-The tests use generated data because this project contains no real ROM, ISO, BIN, CUE, CHD, CSO, RVZ, ZIP, or 7z files. The reported sizes are controlled examples, not predictions for every game image.
+`src/deflate/` finds the shortest distance for every match length once and caches it. It then parses each block along
+its cheapest path several times, taking symbol costs from the previous parse. Zopfli works the same way, but repeats much
+of the search, which made it about 8 times slower here. When the parse settles, the costs are disturbed to look for a
+better result.
 
-## Changes
+- CSO compresses each 2048-byte sector alone and checks every possible match.
+- ZIP splits a file into 512 KiB segments, which workers compress in parallel. Each segment can refer to the 32 KiB before
+  it, and the segments join at bit level into one normal Deflate stream.
+- A run whose match has the maximum length of 258 is taken at once. This keeps zero-filled ROM padding fast.
 
-### DVD and CD CHD
+## CHD
 
-- DVD CHD now compares the existing 16 KiB Deflate encoding against a 256 KiB hunk using LZMA and other available encodings; the smaller complete CHD is retained.
-- CHD now keeps a bounded cache of 32 recent nonzero hunks. It emits a CHD self-reference when a hunk exactly matches one in that cache, even when other hunks occur in between. Zero hunks continue to use the existing zero-reference path.
-- Hash matches are checked against the full hunk bytes before reuse, so a hash collision cannot cause different data to be substituted.
-- The Deflate output buffer now has room for worst-case expansion on larger hunks. The previous fixed 64-byte margin was insufficient at 256 KiB.
+- Hunks are 64 CD frames (156,672 bytes) or 512 KiB for DVD. Growing DVD hunks from 256 KiB to 512 KiB saved 2.8% on the
+  datasheet sample, and 1 MiB would save another 2.5%. A reader must decode a whole hunk for any read, so 512 KiB is a
+  compromise.
+- CD sectors with intact sync and parity bytes are stored without them, as CHD readers rebuild them. A damaged sector is
+  stored whole.
+- Audio hunks try six FLAC predictor settings for each frame. LZMA is skipped if FLAC is far smaller than Deflate.
+- A hunk that equals any earlier hunk becomes a reference to it. Equality is a SHA-1 match, the hash that CHD itself uses.
+- CHD fixes the LZMA literal model, so only the match finder can be tuned there.
 
-### RVZ
+## RVZ
 
-- RVZ now uses a single lossless LZMA2 pass with 16 MiB groups and up to a 16 MiB dictionary. The earlier implementation also encoded a complete Zstandard candidate at 256 KiB groups and kept the smaller file. Removing that pass saves a full encode and may produce a larger RVZ for images where Zstandard previously won. The results below were recorded with the earlier comparison enabled.
-- The larger independent groups allow LZMA2 to match repeated content across a wider span. Dolphin's RVZ specification permits chunk sizes above 2 MiB when they are multiples of 2 MiB; 16 MiB follows that rule. See the [Dolphin WIA/RVZ format notes](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md).
-- Larger groups increase the amount of data a reader may need to decompress for a random read. This trades seek granularity and memory for compression density.
+- Groups are 8 MiB of LZMA2. On the datasheet sample, 16 MiB groups were 1% smaller but took twice as long and twice the
+  memory. The [format notes](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md) allow sizes above 2 MiB
+  in multiples of 2 MiB.
+- Unused space on GameCube and Wii discs comes from a lagged Fibonacci generator that restarts every 32 KiB.
+  `rvz/padding.rs` recognizes its output, runs it backwards and stores the 68-byte seed.
+- Wii partitions stay encrypted. Decrypting them needs Nintendo's key, which this project does not include.
 
-### Parallel compression
+## 7z
 
-- Five workers is the standard limit for all compression formats. Every conversion shares the same pool, which uses fewer workers if the process has fewer than five CPUs available.
-- RVZ compresses independent 16 MiB groups in parallel. CSO and CD/DVD CHD process groups of sectors or hunks in parallel, with duplicate detection, checksums, and output ordering preserved.
-- ZIP and solid 7z compare their two existing compression candidates concurrently. A single archive uses up to two pool workers. The 7z candidates keep their solid histories, and the fast candidate uses one thread within its worker to respect the shared cap.
-- Desktop checks decoded and compared all six formats byte for byte, including multiple batches of CSO sectors and RVZ groups, ZIP recompression, and extraction of the solid 7z.
-- In the first device benchmark, the Android CLI encoded a generated 80 MiB GameCube fixture with one worker in 26.34 and 25.44 seconds and with five workers in 9.04 and 8.87 seconds. Five workers averaged about 2.9× the throughput. All four RVZ outputs had the same SHA-256 hash.
+One solid LZMA2 stream with a dictionary of up to 32 MiB. Two literal models are tried at the same time, and the smaller
+archive is kept.
+
+## LZMA settings
+
+Matches longer than 64 bytes and searches deeper than 32 steps changed sizes by at most 0.4% on the samples, and took
+up to 57% more time.
+
+## Parallel work
+
+One pool of at most five workers serves every conversion. Each worker takes the next hunk, sector group or segment when it
+is free, and results are written in order. The output does not depend on the number of workers.
 
 ## Device benchmark across all six formats
+
+These figures predate v0.1 and its later encoder changes. Nothing has been measured on a device since.
 
 The original release (`f77747c`) and current Android CLIs ran on an arm64 Android handheld with the same generated fixture per format. Both builds used CPU affinity mask `f8` (cores 3–7). The one-worker control used the current binary pinned to core 7 (`80`). Each configuration ran twice per format, with run order reversed on the second trial. The times are mean elapsed seconds for encoding and writing with the input already on the device. Android file picking and staging are excluded. Another compression was running on the device during the benchmark.
 
@@ -58,45 +81,3 @@ A separate Android probe compared copying an ISO into app storage with handing t
 The direct path saved a temporary input copy of the full ISO size. All staged and direct RVZ files for each fixture had matching SHA-256 hashes, and the independent decoder reproduced the source byte for byte. A pipe and an asset with a nonzero start offset were both rejected for direct access and decoded byte for byte after falling back to the copy path. An invalid ISO failed without leaving an output.
 
 These results cover two generated files and a controlled Android content provider, so they do not measure performance through the system file picker, actual USB or SD storage, or cloud-backed providers. The descriptor entry point is enabled only for the separate probe build. Build it with `./build.ps1 -DirectReadProbe` and run it with `tests/android/direct_read_probe.py`, which writes the device transcript and integrity results to the path given by `--report`.
-
-## Measurements
-
-All comparisons used the same deterministic 16 MiB input made from one random-like 256 KiB block repeated 64 times, with the GameCube signature bytes set for RVZ. “Before” is the project encoder before these changes. Size changes are specific to this input.
-
-| Format | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| DVD CHD | 16,778,015 B | 524,491 B | 96.87% smaller; about 32.0× smaller |
-| RVZ | 4,198,918 B | 265,141 B | 93.69% smaller; about 15.8× smaller |
-| 7z | 264,825 B | 264,825 B | No encoder change; 98.42% smaller than input |
-| ZIP | 16,777,334 B | 16,777,334 B | No encoder change; 118 B larger than input |
-| CSO | 16,810,012 B | 16,810,012 B | No encoder change; 0.20% larger than input |
-
-For CD CHD, a separate track made by repeating an 18,816-byte group 12 times encoded to 19,095 B, a 91.54% reduction from the 225,792 B track. The round-trip test verifies all track-sector bytes.
-
-The 7z output for the repeated-block input is close to the size of its one unique 256 KiB block plus archive overhead. ZIP's Deflate stream cannot refer to matches farther back than its 32 KiB window, and CSO encodes sectors independently, so neither can exploit this sample's 256 KiB repetition interval.
-
-## Incompressible-data floor
-
-A second generated 16 MiB random-like input measured:
-
-| Format | Output size | Overhead over input |
-| --- | ---: | ---: |
-| DVD CHD | 16,777,535 B | 319 B |
-| RVZ | 16,777,557 B | 341 B |
-| ZIP | 16,777,334 B | 118 B |
-| 7z | 16,778,135 B | 919 B |
-| CSO | 16,810,012 B | 32,796 B (index and container overhead) |
-
-These results show that the encoders store high-entropy data instead of expanding it much. Lossless compression cannot halve every possible input: there are more N-byte inputs than shorter byte strings available to encode all of them uniquely. The measurements are evidence for these generated samples, not a proof that every real ROM is incompressible.
-
-## Data-integrity checks
-
-- tests/roundtrip.py independently decodes generated CSO, CD/DVD CHD, and RVZ output and compares decoded bytes with the original input.
-- Added regression cases cover non-adjacent repeated 256 KiB DVD hunks, a repeated CD track group, and the RVZ large-group path.
-- cargo build --release --locked succeeded.
-- The Android arm64-v8a native release build succeeded with NDK 27.2.
-
-- `chdman` 0.264 verified CD and DVD CHD output and extracted bytes identical to the generated sources. 7-Zip tested the solid 7z output.
-
-No tests with real ROMs or emulators were run. Keep source images until outputs have been checked in the intended emulator or tool.
-

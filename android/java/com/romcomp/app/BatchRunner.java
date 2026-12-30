@@ -80,9 +80,9 @@ final class BatchRunner {
         listener.onStage("Preparing " + step);
         File staged = compressor.compress(format, Collections.singletonList(item), name, siblings,
             (file, copied, total) -> listener.onCopy(position + InputStaging.status(file, copied, total), copied, total),
-            (pass, passes, done, total) -> listener.onCompress(
-                ProgressText.status(step, pass, passes, done, total),
-                ProgressText.barValue(pass, passes, done, total))).file;
+            (done, total) -> listener.onCompress(
+                ProgressText.status(step, done, total),
+                ProgressText.barValue(done, total))).file;
         try {
             listener.onStage("Saving " + step);
             save(staged, FileNames.reserve(FileNames.output(format, name), usedNames), destination);

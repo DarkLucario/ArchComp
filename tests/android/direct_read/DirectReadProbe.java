@@ -31,7 +31,7 @@ public final class DirectReadProbe extends Instrumentation {
     private static final String AUTHORITY = "com.romcomp.directreadprobe.fixtures";
     private static final int PREFIX_SIZE = 256 * 1024;
     private static final int SLICE_START = 32;
-    private static final NativeEncoder.Progress NO_PROGRESS = (pass, passes, done, total) -> {};
+    private static final NativeEncoder.Progress NO_PROGRESS = (done, total) -> {};
     private static final InputStaging.Progress NO_COPY_PROGRESS = (name, copied, total) -> {};
 
     static { System.loadLibrary("rom_compressor"); }
