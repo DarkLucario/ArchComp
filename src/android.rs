@@ -1,3 +1,7 @@
+//! JNI entry points for `com.romcomp.app.NativeEncoder`.
+//!
+//! Every function returns an empty or plain result string. Failures start with `error: `.
+
 use std::{io, path::Path};
 
 use jni::{
@@ -6,12 +10,10 @@ use jni::{
     JNIEnv,
 };
 
-use crate::{cue_files, encode_with_progress, Format, ProgressCallback};
+use crate::{cue_files, encode_with_progress, progress::ProgressCallback, Format};
 
 fn text(env: &mut JNIEnv, input: &JString) -> io::Result<String> {
-    env.get_string(input)
-        .map(Into::into)
-        .map_err(|error| io::Error::other(error.to_string()))
+    env.get_string(input).map(Into::into).map_err(|error| io::Error::other(error.to_string()))
 }
 
 fn response(mut env: JNIEnv, result: io::Result<String>) -> jstring {
@@ -36,17 +38,31 @@ fn with_progress(
     let mut callback_failed = false;
     let result = encode(&mut |pass, passes, done, total| {
         if !callback_failed {
-            callback_failed = env.call_method(&progress, "onProgress", "(IIJJ)V", &[
-                JValue::Int(pass as i32), JValue::Int(passes as i32),
-                JValue::Long(done as i64), JValue::Long(total as i64),
-            ]).is_err();
+            callback_failed = env
+                .call_method(
+                    &progress,
+                    "onProgress",
+                    "(IIJJ)V",
+                    &[
+                        JValue::Int(pass as i32),
+                        JValue::Int(passes as i32),
+                        JValue::Long(done as i64),
+                        JValue::Long(total as i64),
+                    ],
+                )
+                .is_err();
         }
-    }).map(|()| String::new());
-    if env.exception_check().unwrap_or(true) { std::ptr::null_mut() } else { response(env, result) }
+    })
+    .map(|()| String::new());
+    if env.exception_check().unwrap_or(true) {
+        std::ptr::null_mut()
+    } else {
+        response(env, result)
+    }
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_romcomp_app_MainActivity_encodeRom(
+pub extern "system" fn Java_com_romcomp_app_NativeEncoder_encodeRom(
     mut env: JNIEnv,
     _: JClass,
     format: JString,
@@ -54,8 +70,13 @@ pub extern "system" fn Java_com_romcomp_app_MainActivity_encodeRom(
     output: JString,
     progress: JObject,
 ) -> jstring {
-    let arguments = (|| Ok((Format::parse(&text(&mut env, &format)?)?,
-        text(&mut env, &input)?, text(&mut env, &output)?)))();
+    let arguments = (|| {
+        Ok((
+            Format::parse(&text(&mut env, &format)?)?,
+            text(&mut env, &input)?,
+            text(&mut env, &output)?,
+        ))
+    })();
     match arguments {
         Ok((format, input, output)) => with_progress(env, progress, |report| {
             encode_with_progress(format, Path::new(&input), Path::new(&output), Some(report))
@@ -87,7 +108,7 @@ pub extern "system" fn Java_com_romcomp_app_DirectReadProbe_encodeDescriptor(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_romcomp_app_MainActivity_cueFiles(
+pub extern "system" fn Java_com_romcomp_app_NativeEncoder_cueFiles(
     mut env: JNIEnv,
     _: JClass,
     input: JString,

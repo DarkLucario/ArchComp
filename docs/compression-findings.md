@@ -27,11 +27,11 @@ The tests use generated data because this project contains no real ROM, ISO, BIN
 - RVZ compresses independent 16 MiB groups in parallel. CSO and CD/DVD CHD process groups of sectors or hunks in parallel, with duplicate detection, checksums, and output ordering preserved.
 - ZIP and solid 7z compare their two existing compression candidates concurrently. A single archive uses up to two pool workers. The 7z candidates keep their solid histories, and the fast candidate uses one thread within its worker to respect the shared cap.
 - Desktop checks decoded and compared all six formats byte for byte, including multiple batches of CSO sectors and RVZ groups, ZIP recompression, and extraction of the solid 7z.
-- In the first Thor benchmark, the Android CLI encoded a generated 80 MiB GameCube fixture with one worker in 26.34 and 25.44 seconds and with five workers in 9.04 and 8.87 seconds. Five workers averaged about 2.9× the throughput. All four RVZ outputs had the same SHA-256 hash.
+- In the first device benchmark, the Android CLI encoded a generated 80 MiB GameCube fixture with one worker in 26.34 and 25.44 seconds and with five workers in 9.04 and 8.87 seconds. Five workers averaged about 2.9× the throughput. All four RVZ outputs had the same SHA-256 hash.
 
-## Thor benchmark across all six formats
+## Device benchmark across all six formats
 
-The original release (`f77747c`) and current Android CLIs ran on Thor with the same generated fixture per format. Both builds used CPU affinity mask `f8` (cores 3–7). The one-worker control used the current binary pinned to core 7 (`80`). Each configuration ran twice per format, with run order reversed on the second trial. The times are mean elapsed seconds for encoding and writing with the input already on the device. Android file picking and staging are excluded. A separate compression already running in the installed app was left active during the benchmark.
+The original release (`f77747c`) and current Android CLIs ran on an arm64 Android handheld with the same generated fixture per format. Both builds used CPU affinity mask `f8` (cores 3–7). The one-worker control used the current binary pinned to core 7 (`80`). Each configuration ran twice per format, with run order reversed on the second trial. The times are mean elapsed seconds for encoding and writing with the input already on the device. Android file picking and staging are excluded. Another compression was running on the device during the benchmark.
 
 | Format | Original release | Current, 1 worker | Current, up to 5 workers | Speed vs. original | Output bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -44,9 +44,9 @@ The original release (`f77747c`) and current Android CLIs ran on Thor with the s
 
 All 36 outputs decoded to bytes identical to their inputs. For each format the six compressed outputs also had identical SHA-256 hashes. ZIP and solid 7z showed no clear speed change in these trials. The repeated RVZ test used the same 80 MiB fixture and produced the same hash as the first benchmark. It was 3.20× faster with five workers than with one in this repeat, compared with about 2.9× in the first benchmark.
 
-The runner is `tests/benchmark_thor.py`. The raw trial times, sizes and SHA-256 hashes are in `build/thor-compression-benchmark.json`.
+The runner is `tests/android/benchmark.py`. It writes the raw trial times, sizes and SHA-256 hashes to the path given by `--report`.
 
-## Direct ISO read experiment on Thor
+## Direct ISO read experiment
 
 A separate Android probe compared copying an ISO into app storage with handing the Rust RVZ encoder an open, seekable file descriptor. Each path ran twice per fixture, with order reversed on the second trial. The test provider used local files in the probe's storage. The timings include encoding and writing the temporary RVZ, with Android's file picker and final destination export excluded.
 
@@ -57,7 +57,7 @@ A separate Android probe compared copying an ISO into app storage with handing t
 
 The direct path saved a temporary input copy of the full ISO size. All staged and direct RVZ files for each fixture had matching SHA-256 hashes, and the independent decoder reproduced the source byte for byte. A pipe and an asset with a nonzero start offset were both rejected for direct access and decoded byte for byte after falling back to the copy path. An invalid ISO failed without leaving an output.
 
-These results cover two generated files and a controlled Android content provider, so they do not measure performance through the system file picker, actual USB or SD storage, or cloud-backed providers. The descriptor entry point is enabled only for the separate probe build. Build it with `./build.ps1 -DirectReadProbe` and run it with `tests/direct_read_probe.py`. The Thor transcript and integrity results are in `build/direct-read-probe/report.txt`.
+These results cover two generated files and a controlled Android content provider, so they do not measure performance through the system file picker, actual USB or SD storage, or cloud-backed providers. The descriptor entry point is enabled only for the separate probe build. Build it with `./build.ps1 -DirectReadProbe` and run it with `tests/android/direct_read_probe.py`, which writes the device transcript and integrity results to the path given by `--report`.
 
 ## Measurements
 
@@ -93,9 +93,10 @@ These results show that the encoders store high-entropy data instead of expandin
 
 - tests/roundtrip.py independently decodes generated CSO, CD/DVD CHD, and RVZ output and compares decoded bytes with the original input.
 - Added regression cases cover non-adjacent repeated 256 KiB DVD hunks, a repeated CD track group, and the RVZ large-group path.
-- The round-trip suite passed with the system libzstd DLL configured as ZSTD_LIBRARY.
 - cargo build --release --locked succeeded.
 - The Android arm64-v8a native release build succeeded with NDK 27.2.
 
-No tests with user-provided ROMs or external emulator applications were run. Keep source images until outputs have been checked in the intended emulator or tool.
+- `chdman` 0.264 verified CD and DVD CHD output and extracted bytes identical to the generated sources. 7-Zip tested the solid 7z output.
+
+No tests with real ROMs or emulators were run. Keep source images until outputs have been checked in the intended emulator or tool.
 

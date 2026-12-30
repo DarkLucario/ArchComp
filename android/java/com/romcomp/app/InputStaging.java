@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 
+/** Copies a document into private storage and checks its disc header first. */
 final class InputStaging {
     interface Progress {
         void onCopy(String name, long copied, long total);
@@ -83,6 +84,6 @@ final class InputStaging {
     }
 
     static int barValue(long copied, long total) {
-        return total > 0 ? (int) Math.min(MainActivity.PROGRESS_MAX, copied * (double) MainActivity.PROGRESS_MAX / total) : 0;
+        return total > 0 ? (int) Math.min(ProgressText.MAX, copied * (double) ProgressText.MAX / total) : 0;
     }
 }

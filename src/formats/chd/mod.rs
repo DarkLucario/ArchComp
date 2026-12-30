@@ -1,16 +1,24 @@
+//! CHD v5 encoding for CD (CUE + BIN) and DVD (ISO) images.
+
 use std::{
     collections::hash_map::DefaultHasher,
-    fs::{self, File},
+    fs::File,
     hash::{Hash, Hasher},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::Arc,
 };
 
 use lzma_rust2::{LzmaOptions, LzmaWriter};
 use sha1::{Digest, Sha1};
 
-use crate::{invalid, workers, Deflater, PassProgress};
-use std::sync::Arc;
+use crate::{deflate::Deflater, invalid, progress::PassProgress, workers};
+
+mod cue;
+mod map;
+
+pub use cue::cue_files;
+use map::{crc16, BitWriter};
 
 const HEADER: u64 = 124;
 const CD_UNIT: usize = 2448;
@@ -24,95 +32,6 @@ const STORED: u8 = 4;
 const SELF_REFERENCE: u8 = 5;
 const RECENT_HUNKS: usize = 32;
 
-struct Track {
-    file: String,
-    mode: &'static str,
-    sector: usize,
-    index: Option<u64>,
-}
-
-fn timestamp(value: &str) -> Option<u64> {
-    let mut items = value.split(':');
-    let minutes: u64 = items.next()?.parse().ok()?;
-    let seconds: u64 = items.next()?.parse().ok()?;
-    let frames: u64 = items.next()?.parse().ok()?;
-    if items.next().is_some() || seconds >= 60 || frames >= 75 {
-        return None;
-    }
-    minutes.checked_mul(4500)?.checked_add(seconds * 75 + frames)
-}
-
-fn parse_cue(path: &Path) -> io::Result<Vec<Track>> {
-    if fs::metadata(path)?.len() > 256 * 1024 {
-        return Err(invalid("CUE file exceeds 256 KiB."));
-    }
-    let text = fs::read_to_string(path)?;
-    let mut tracks: Vec<Track> = Vec::new();
-    let mut file = "";
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim();
-        let mut words = line.split_ascii_whitespace();
-        match words.next().unwrap_or("").to_ascii_uppercase().as_str() {
-            "FILE" => {
-                let value = line[4..].trim();
-                let (name, kind) = if let Some(quoted) = value.strip_prefix('"') {
-                    quoted.split_once('"').ok_or_else(|| invalid("Unclosed CUE filename."))?
-                } else {
-                    value.split_once(char::is_whitespace).ok_or_else(|| invalid("Invalid CUE FILE."))?
-                };
-                if name.is_empty()
-                    || name == "." || name == ".."
-                    || name.contains(['/', '\\', ':', '\0', '\n', '\r'])
-                    || !kind.trim().eq_ignore_ascii_case("BINARY")
-                {
-                    return Err(invalid("CUE needs local BINARY tracks in the same folder."));
-                }
-                file = name;
-            }
-            "TRACK" => {
-                let number = words.next().and_then(|word| word.parse::<usize>().ok());
-                if file.is_empty() || number != Some(tracks.len() + 1) || tracks.len() >= 99 {
-                    return Err(invalid("CUE track numbers must start at 01 and follow in order."));
-                }
-                let (mode, sector) = match words.next().unwrap_or("").to_ascii_uppercase().as_str() {
-                    "MODE1/2048" => ("MODE1", 2048),
-                    "MODE1/2352" => ("MODE1_RAW", 2352),
-                    "MODE2/2336" => ("MODE2", 2336),
-                    "MODE2/2352" => ("MODE2_RAW", 2352),
-                    "AUDIO" => ("AUDIO", 2352),
-                    _ => return Err(invalid("Unsupported CUE track mode.")),
-                };
-                tracks.push(Track { file: file.to_owned(), mode, sector, index: None });
-            }
-            "INDEX" => {
-                let track = tracks.last_mut().ok_or_else(|| invalid("INDEX without TRACK."))?;
-                let index = words.next();
-                let frames = words.next().and_then(timestamp);
-                if index != Some("01") || frames.is_none() || track.index.is_some() {
-                    return Err(invalid("This build supports INDEX 01 only. Tracks with additional indexes need chdman."));
-                }
-                track.index = frames;
-            }
-            "" | "REM" | "TITLE" | "PERFORMER" | "SONGWRITER" | "CATALOG" | "ISRC" => {}
-            _ => return Err(invalid(format!("Unsupported CUE directive: {line}"))),
-        }
-    }
-    if tracks.is_empty() || tracks.iter().any(|track| track.index.is_none()) {
-        return Err(invalid("Every CUE track must have an INDEX 01."));
-    }
-    Ok(tracks)
-}
-
-pub fn cue_files(path: &Path) -> io::Result<Vec<String>> {
-    let mut names = Vec::new();
-    for track in parse_cue(path)? {
-        if !names.contains(&track.file) {
-            names.push(track.file);
-        }
-    }
-    Ok(names)
-}
-
 struct CdTrack {
     input: BufReader<File>,
     audio: bool,
@@ -121,8 +40,12 @@ struct CdTrack {
     padding: u64,
 }
 
-pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek), progress: &mut PassProgress<'_>) -> io::Result<()> {
-    let tracks = parse_cue(path)?;
+pub fn encode_cd(
+    path: &Path,
+    output: &mut (impl Write + Seek),
+    progress: &mut PassProgress<'_>,
+) -> io::Result<()> {
+    let tracks = cue::parse(path)?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut metadata = Vec::new();
     let mut readers = Vec::new();
@@ -137,12 +60,16 @@ pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek), progress: &mut P
         let total = size / track.sector as u64;
         let end = match tracks.get(i + 1).filter(|next| next.file == track.file) {
             Some(next) if next.sector == track.sector => next.index.unwrap(),
-            Some(_) => return Err(invalid("Mixed sector sizes in one CUE track file are unsupported.")),
+            Some(_) => {
+                return Err(invalid("Mixed sector sizes in one CUE track file are unsupported."))
+            }
             None => total,
         };
         if i == 0 || tracks[i - 1].file != track.file {
             if start != 0 || tracks[..i].iter().any(|previous| previous.file == track.file) {
-                return Err(invalid("Each CUE track file must start at INDEX 01 00:00:00 and be used contiguously."));
+                return Err(invalid(
+                    "Each CUE track file must start at INDEX 01 00:00:00 and be used contiguously.",
+                ));
             }
         }
         if end <= start || end > total {
@@ -150,16 +77,27 @@ pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek), progress: &mut P
         }
         let frames = end - start;
         let padding = frames.next_multiple_of(4) - frames;
-        logical = logical.checked_add((frames + padding) * CD_UNIT as u64)
+        logical = logical
+            .checked_add((frames + padding) * CD_UNIT as u64)
             .ok_or_else(|| invalid("CD image is too large."))?;
         if logical > 2 * 1024 * 1024 * 1024 {
             return Err(invalid("CD image exceeds 2 GiB."));
         }
         let mut input = BufReader::new(input);
         input.seek(SeekFrom::Start(start * track.sector as u64))?;
-        readers.push(CdTrack { input, audio: track.mode == "AUDIO", sector: track.sector, frames, padding });
-        let tag = format!("TRACK:{} TYPE:{} SUBTYPE:NONE FRAMES:{} PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0",
-            i + 1, track.mode, frames);
+        readers.push(CdTrack {
+            input,
+            audio: track.mode == "AUDIO",
+            sector: track.sector,
+            frames,
+            padding,
+        });
+        let tag = format!(
+            "TRACK:{} TYPE:{} SUBTYPE:NONE FRAMES:{} PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0",
+            i + 1,
+            track.mode,
+            frames
+        );
         metadata.push((*b"CHT2", tag.into_bytes()));
     }
 
@@ -189,13 +127,19 @@ pub fn encode_cd(path: &Path, output: &mut (impl Write + Seek), progress: &mut P
     })
 }
 
-pub fn encode_dvd(path: &Path, output: &mut (impl Write + Seek), hunk_size: usize, maximum: bool,
+pub fn encode_dvd(
+    path: &Path,
+    output: &mut (impl Write + Seek),
+    hunk_size: usize,
+    maximum: bool,
     progress: &mut PassProgress<'_>,
 ) -> io::Result<()> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size == 0 || size % DVD_UNIT as u64 != 0 || size > 16 * 1024 * 1024 * 1024 {
-        return Err(invalid("DVD CHD expects a nonempty ISO of whole 2048-byte sectors up to 16 GiB."));
+        return Err(invalid(
+            "DVD CHD expects a nonempty ISO of whole 2048-byte sectors up to 16 GiB.",
+        ));
     }
     let mut input = BufReader::new(file);
     let mut remaining = size;
@@ -215,52 +159,17 @@ struct Entry {
     reference: u32,
 }
 
-const fn crc_table() -> [u16; 256] {
-    let mut table = [0; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut value = (i as u16) << 8;
-        let mut bit = 0;
-        while bit < 8 {
-            value = if value & 0x8000 != 0 { (value << 1) ^ 0x1021 } else { value << 1 };
-            bit += 1;
-        }
-        table[i] = value;
-        i += 1;
-    }
-    table
-}
-
-fn crc16(start: u16, bytes: &[u8]) -> u16 {
-    const TABLE: [u16; 256] = crc_table();
-    bytes.iter().fold(start, |crc, byte| (crc << 8) ^ TABLE[usize::from((crc >> 8) as u8 ^ byte)])
-}
-
-#[derive(Default)]
-struct BitWriter {
-    bytes: Vec<u8>,
-    used: u8,
-}
-
-impl BitWriter {
-    fn write(&mut self, value: u32, count: u8) {
-        for shift in (0..count).rev() {
-            if self.used == 0 {
-                self.bytes.push(0);
-            }
-            *self.bytes.last_mut().unwrap() |= (((value >> shift) & 1) as u8) << (7 - self.used);
-            self.used = (self.used + 1) % 8;
-        }
-    }
-}
-
 fn raw_lzma(bytes: &[u8], options: &LzmaOptions) -> io::Result<Vec<u8>> {
     let mut encoder = LzmaWriter::new_no_header(Vec::new(), options, false)?;
     encoder.write_all(bytes)?;
     encoder.finish()
 }
 
-fn cd_blocks(hunk: &[u8], deflater: &mut Deflater, options: &LzmaOptions) -> io::Result<(u8, Vec<u8>)> {
+fn cd_blocks(
+    hunk: &[u8],
+    deflater: &mut Deflater,
+    options: &LzmaOptions,
+) -> io::Result<(u8, Vec<u8>)> {
     let frames = hunk.len() / CD_UNIT;
     let mut data = Vec::with_capacity(frames * 2352);
     let mut subcode = Vec::with_capacity(frames * 96);
@@ -271,7 +180,8 @@ fn cd_blocks(hunk: &[u8], deflater: &mut Deflater, options: &LzmaOptions) -> io:
     }
     let lzma = raw_lzma(&data, options)?;
     let deflate = deflater.encode(&data)?;
-    let (kind, base) = if lzma.len() < deflate.len() { (CD_LZMA, lzma.as_slice()) } else { (CD_DEFLATE, deflate) };
+    let (kind, base) =
+        if lzma.len() < deflate.len() { (CD_LZMA, lzma.as_slice()) } else { (CD_DEFLATE, deflate) };
     // CD hunks have eight frames. The zero ECC flag byte keeps every original sector byte.
     let mut encoded = vec![0];
     encoded.extend_from_slice(&(base.len() as u16).to_be_bytes());
@@ -293,7 +203,11 @@ fn encode(
     output.seek(SeekFrom::Start(HEADER))?;
     let mut metadata_hashes = Vec::new();
     for (i, (tag, bytes)) in metadata.iter().enumerate() {
-        let next = if i + 1 < metadata.len() { output.stream_position()? + 16 + bytes.len() as u64 } else { 0 };
+        let next = if i + 1 < metadata.len() {
+            output.stream_position()? + 16 + bytes.len() as u64
+        } else {
+            0
+        };
         output.write_all(tag)?;
         output.write_all(&(0x0100_0000 | bytes.len() as u32).to_be_bytes())?;
         output.write_all(&next.to_be_bytes())?;
@@ -329,8 +243,9 @@ fn encode(
             let reference = if is_zero {
                 zero_index
             } else {
-                recent[cache_slot].as_ref().and_then(|(seen_hash, bytes, prior_index)|
-                    (*seen_hash == hash && bytes.as_ref() == &hunk).then_some(*prior_index))
+                recent[cache_slot].as_ref().and_then(|(seen_hash, bytes, prior_index)| {
+                    (*seen_hash == hash && bytes.as_ref() == &hunk).then_some(*prior_index)
+                })
             };
             let source = if let Some(reference) = reference {
                 Err(reference)
@@ -345,54 +260,78 @@ fn encode(
             };
             hunks.push((length, source));
         }
-        workers::ordered(hunks, move || {
-            let mut options = LzmaOptions::with_preset(9);
-            options.dict_size = hunk_size.next_power_of_two() as u32;
-            options.nice_len = 273;
-            (Deflater::new(8, hunk_size), (unit == CD_UNIT).then(|| Deflater::new(9, hunk_size)), options)
-        }, move |(deflater, cd_deflater, lzma_options), (length, source)| {
-            let hunk = match source {
-                Ok(hunk) => hunk,
-                Err(reference) => return Ok((length,
-                    Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference }, Vec::new())),
-            };
-            let compressed = deflater.encode(&hunk)?;
-            let lzma = if maximum {
-                // CHD uses raw LZMA1 with default lc/lp/pb and a known decoded length.
-                raw_lzma(&hunk, lzma_options)?
-            } else {
-                Vec::new()
-            };
-            let (mut kind, mut data) = if maximum && lzma.len() < compressed.len().min(hunk_size) {
-                (LZMA, lzma.as_slice())
-            } else if compressed.len() < hunk_size {
-                (DEFLATE, compressed)
-            } else {
-                (STORED, hunk.as_slice())
-            };
-            let cd = cd_deflater.as_mut().map(|deflater| cd_blocks(&hunk, deflater, lzma_options)).transpose()?;
-            if let Some((cd_kind, cd_data)) = &cd {
-                if cd_data.len() < data.len() {
-                    kind = *cd_kind;
-                    data = cd_data;
+        workers::ordered(
+            hunks,
+            move || {
+                let mut options = LzmaOptions::with_preset(9);
+                options.dict_size = hunk_size.next_power_of_two() as u32;
+                options.nice_len = 273;
+                (
+                    Deflater::new(8, hunk_size),
+                    (unit == CD_UNIT).then(|| Deflater::new(9, hunk_size)),
+                    options,
+                )
+            },
+            move |(deflater, cd_deflater, lzma_options), (length, source)| {
+                let hunk = match source {
+                    Ok(hunk) => hunk,
+                    Err(reference) => {
+                        return Ok((
+                            length,
+                            Entry { kind: SELF_REFERENCE, size: 0, crc: 0, reference },
+                            Vec::new(),
+                        ))
+                    }
+                };
+                let compressed = deflater.encode(&hunk)?;
+                let lzma = if maximum {
+                    // CHD uses raw LZMA1 with default lc/lp/pb and a known decoded length.
+                    raw_lzma(&hunk, lzma_options)?
+                } else {
+                    Vec::new()
+                };
+                let (mut kind, mut data) =
+                    if maximum && lzma.len() < compressed.len().min(hunk_size) {
+                        (LZMA, lzma.as_slice())
+                    } else if compressed.len() < hunk_size {
+                        (DEFLATE, compressed)
+                    } else {
+                        (STORED, hunk.as_slice())
+                    };
+                let cd = cd_deflater
+                    .as_mut()
+                    .map(|deflater| cd_blocks(&hunk, deflater, lzma_options))
+                    .transpose()?;
+                if let Some((cd_kind, cd_data)) = &cd {
+                    if cd_data.len() < data.len() {
+                        kind = *cd_kind;
+                        data = cd_data;
+                    }
                 }
-            }
-            let entry = Entry { kind, size: data.len() as u32, crc: crc16(0xffff, &hunk), reference: 0 };
-            Ok((length, entry, data.to_vec()))
-        }, |(length, entry, data)| {
-            output.write_all(&data)?;
-            let mut record = [0; 12];
-            record[0] = entry.kind;
-            record[1..4].copy_from_slice(&entry.size.to_be_bytes()[1..]);
-            let location = if entry.kind == SELF_REFERENCE { u64::from(entry.reference) } else { offset };
-            record[4..10].copy_from_slice(&location.to_be_bytes()[2..]);
-            record[10..].copy_from_slice(&entry.crc.to_be_bytes());
-            map_crc = crc16(map_crc, &record);
-            offset += u64::from(entry.size);
-            entries.push(entry);
-            progress.advance(length);
-            Ok(())
-        })?;
+                let entry = Entry {
+                    kind,
+                    size: data.len() as u32,
+                    crc: crc16(0xffff, &hunk),
+                    reference: 0,
+                };
+                Ok((length, entry, data.to_vec()))
+            },
+            |(length, entry, data)| {
+                output.write_all(&data)?;
+                let mut record = [0; 12];
+                record[0] = entry.kind;
+                record[1..4].copy_from_slice(&entry.size.to_be_bytes()[1..]);
+                let location =
+                    if entry.kind == SELF_REFERENCE { u64::from(entry.reference) } else { offset };
+                record[4..10].copy_from_slice(&location.to_be_bytes()[2..]);
+                record[10..].copy_from_slice(&entry.crc.to_be_bytes());
+                map_crc = crc16(map_crc, &record);
+                offset += u64::from(entry.size);
+                entries.push(entry);
+                progress.advance(length);
+                Ok(())
+            },
+        )?;
     }
     let map_offset = offset;
     let length_bits = (usize::BITS - hunk_size.leading_zeros()) as u8;

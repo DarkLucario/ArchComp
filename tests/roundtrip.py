@@ -1,9 +1,10 @@
-"""Decode generated images independently. Set ZSTD_LIBRARY on Python < 3.14."""
+"""Encode generated images with the CLI and decode them independently of its Rust code.
+
+Usage: python tests/roundtrip.py path/to/rom-compressor-cli
+"""
 
 import binascii
 import bz2
-import ctypes
-import os
 import hashlib
 import lzma
 import random
@@ -13,26 +14,6 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
-
-
-try:
-    from compression.zstd import decompress as zstd_decompress
-except ImportError:
-    def zstd_decompress(data, size):
-        library = ctypes.CDLL(os.environ['ZSTD_LIBRARY'])
-        decode = library.ZSTD_decompress
-        decode.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t)
-        decode.restype = ctypes.c_size_t
-        out = ctypes.create_string_buffer(size)
-        assert decode(out, size, data, len(data)) == size
-        return out.raw
-else:
-    _decompress = zstd_decompress
-
-    def zstd_decompress(data, size):
-        decoded = _decompress(data)
-        assert len(decoded) == size
-        return decoded
 
 
 def be(data):
@@ -145,13 +126,11 @@ def decode_rvz(data):
     assert sha(header) == data[16:36]
     size = be(data[36:44])
     disc_type, codec, _, chunk = struct.unpack_from(">IIII", header)
-    assert disc_type in (1, 2) and codec in (2, 4, 5)
+    assert disc_type in (1, 2) and codec in (2, 4)
     assert be(header[144:148]) == 0
     raw_count, raw_off, raw_len, group_count, group_off, group_len = struct.unpack_from(">IQIIQI", header, 180)
     assert raw_count == 1
-    def decompress(payload, expected_size):
-        if codec == 5:
-            return zstd_decompress(payload, expected_size)
+    def decompress(payload):
         if codec == 4:
             assert header[212] == 1
             prop = header[213]
@@ -159,9 +138,9 @@ def decode_rvz(data):
             return lzma.decompress(payload, lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": dictionary}])
         return bz2.decompress(payload)
 
-    raw = decompress(data[raw_off:raw_off + raw_len], 24)
+    raw = decompress(data[raw_off:raw_off + raw_len])
     assert struct.unpack(">QQII", raw) == (128, size - 128, 0, group_count)
-    groups = decompress(data[group_off:group_off + group_len], group_count * 12)
+    groups = decompress(data[group_off:group_off + group_len])
     assert len(groups) == group_count * 12
     result = bytearray()
     for offset, field, packed in struct.iter_unpack(">III", groups):
@@ -172,7 +151,7 @@ def decode_rvz(data):
         if not length:
             block = bytes(remaining)
         elif field & 0x80000000:
-            block = decompress(block, remaining)
+            block = decompress(block)
         assert len(block) == remaining
         result.extend(block)
     result[:128] = header[16:144]

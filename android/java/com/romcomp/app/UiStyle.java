@@ -12,7 +12,7 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Spinner;
 
-/** AutoComp's implementation of RetroShark's OLED Black UI standards. */
+/** Black theme colors and control styling. */
 final class UiStyle {
     static final int WINDOW = 0xff000000;
     static final int TOOLBAR = 0xff0a0a0a;

@@ -1,3 +1,5 @@
+//! One process-wide thread pool shared by every encoder.
+
 use std::{
     io,
     panic::{self, AssertUnwindSafe},
@@ -25,20 +27,28 @@ fn pool() -> io::Result<&'static Pool> {
             thread::Builder::new().name(format!("autocomp-{}", index + 1)).spawn(move || loop {
                 let next = jobs.lock().unwrap().recv();
                 match next {
-                    Ok(job) => { let _ = panic::catch_unwind(AssertUnwindSafe(job)); }
+                    Ok(job) => {
+                        let _ = panic::catch_unwind(AssertUnwindSafe(job));
+                    }
                     Err(_) => break,
                 }
             })?;
         }
         Ok(Pool { queue, size })
-    }).as_ref().map_err(|error| io::Error::new(error.kind(), error.to_string()))
+    })
+    .as_ref()
+    .map_err(|error| io::Error::new(error.kind(), error.to_string()))
 }
 
 pub(crate) fn submit<T: Send + 'static>(
     job: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<mpsc::Receiver<io::Result<T>>> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    pool()?.queue.send(Box::new(move || { let _ = sender.send(job()); }))
+    pool()?
+        .queue
+        .send(Box::new(move || {
+            let _ = sender.send(job());
+        }))
         .map_err(|_| io::Error::other("Compression workers stopped."))?;
     Ok(receiver)
 }
@@ -58,7 +68,9 @@ where
     T: Send + 'static,
     U: Send + 'static,
 {
-    if items.is_empty() { return Ok(()); }
+    if items.is_empty() {
+        return Ok(());
+    }
     let group_size = items.len().div_ceil(pool()?.size);
     let mut items = items.into_iter();
     let mut pending = Vec::new();
@@ -71,7 +83,9 @@ where
         })?);
     }
     for group in pending {
-        for item in result(group)? { consume(item)?; }
+        for item in result(group)? {
+            consume(item)?;
+        }
     }
     Ok(())
 }

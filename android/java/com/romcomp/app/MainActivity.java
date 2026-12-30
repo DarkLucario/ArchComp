@@ -4,16 +4,12 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
-import android.content.ContentResolver;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
-import android.provider.DocumentsContract;
-import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -28,11 +24,9 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -40,29 +34,8 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 
+/** The single screen: picks inputs, shows progress, and saves results. */
 public final class MainActivity extends Activity {
-    static { System.loadLibrary("rom_compressor"); }
-
-    interface CompressionProgress {
-        void onProgress(int pass, int passes, long done, long total);
-    }
-
-    static final int PROGRESS_MAX = 1000;
-
-    static native String encodeRom(String format, String input, String output, CompressionProgress progress);
-    static native String cueFiles(String input);
-
-    static int progressValue(int pass, int passes, long done, long total) {
-        double fraction = total > 0 ? done / (double) total : 1;
-        return (int) Math.min(PROGRESS_MAX - 1, (pass - 1 + fraction) * PROGRESS_MAX / passes);
-    }
-
-    static String compressionStatus(String label, int pass, int passes, long done, long total) {
-        String phase = pass > passes ? "Storing" : total <= 0 ? "Finishing" : "Compressing";
-        return phase + " " + label + " · " + String.format(Locale.getDefault(),
-            "%.1f%%", progressValue(pass, passes, done, total) / 10.0);
-    }
-
     private static final int PICK_FILE = 1;
     private static final int PICK_CUE_FOLDER = 2;
     private static final int SAVE = 3;
@@ -73,49 +46,6 @@ public final class MainActivity extends Activity {
     private static final int PICK_BG_BATCH_CUE_FOLDER = 8;
     private static final int PICK_BG_BATCH_OUTPUT = 9;
     private static final int REQUEST_NOTIFICATIONS = 10;
-
-    private enum Conversion {
-        PSP("PSP · ISO → CSO", "cso"),
-        PLAYSTATION("PlayStation 1 · CUE + BIN → CHD", "chd-cd"),
-        PLAYSTATION_2_CD("PlayStation 2 CD · CUE + BIN → CHD", "chd-cd"),
-        PLAYSTATION_2_DVD("PlayStation 2 DVD · ISO → CHD", "chd-dvd"),
-        SEGA_CD("Sega CD · CUE + BIN → CHD", "chd-cd"),
-        SATURN("Sega Saturn · CUE + BIN → CHD", "chd-cd"),
-        GAMECUBE("Nintendo GameCube · ISO → RVZ", "rvz"),
-        WII("Nintendo Wii · ISO → RVZ", "rvz"),
-        ARCADE("Arcade · ROM or ZIP → ZIP", "zip"),
-        CARTRIDGE("Cartridge ROM · ROM or ZIP → ZIP", "zip"),
-        SOLID_ARCHIVE("ROM collection · Files → solid 7z", "7z"),
-        OTHER_CD("Other CD · CUE + BIN → CHD", "chd-cd"),
-        OTHER_DVD("Other DVD · ISO → CHD", "chd-dvd");
-
-        private final String label;
-        final String format;
-
-        Conversion(String label, String format) {
-            this.label = label;
-            this.format = format;
-        }
-
-        @Override public String toString() { return label; }
-
-        static Conversion restore(Bundle state) {
-            String key = state.getString("conversionSelection");
-            if (key != null) {
-                for (Conversion option : values()) {
-                    if (option.name().equals(key)) return option;
-                }
-            }
-            switch (state.getInt("formatSelection", 0)) {
-                case 1: return OTHER_DVD;
-                case 2: return OTHER_CD;
-                case 3: return GAMECUBE;
-                case 4: return ARCADE;
-                case 5: return SOLID_ARCHIVE;
-                default: return PSP;
-            }
-        }
-    }
 
     private Spinner formats;
     private TextView status;
@@ -135,6 +65,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        buildLayout();
+        if (state != null) restoreState(state);
+        refresh();
+    }
+
+    private void buildLayout() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(UiStyle.WINDOW);
@@ -186,7 +122,7 @@ public final class MainActivity extends Activity {
         batch = addButton(content, "Batch compress", this::chooseBatch);
         backgroundBatch = addButton(content, "Background batch", () -> chooseBatch(true));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(PROGRESS_MAX);
+        progress.setMax(ProgressText.MAX);
         progress.setIndeterminate(true);
         UiStyle.styleProgress(progress);
         content.addView(progress, controlLayout(8));
@@ -199,20 +135,20 @@ public final class MainActivity extends Activity {
         content.addView(status);
         save = addButton(content, "Save compressed file", this::chooseOutput);
         discard = addButton(content, "Discard staged output", this::discardPending);
-        if (state != null) {
-            pickedFormat = state.getString("pickedFormat");
-            formats.setSelection(Conversion.restore(state).ordinal());
-            batchFiles = state.getParcelableArrayList("batchFiles");
-            batchCueFolder = state.getParcelable("batchCueFolder");
-            batchInBackground = state.getBoolean("batchInBackground");
-            outputName = state.getString("outputName");
-            String path = state.getString("pending");
-            if (path != null && new File(path).isFile()) {
-                pending = new File(path);
-                status.setText("Ready to save " + outputName);
-            }
+    }
+
+    private void restoreState(Bundle state) {
+        pickedFormat = state.getString("pickedFormat");
+        formats.setSelection(Conversion.restore(state).ordinal());
+        batchFiles = state.getParcelableArrayList("batchFiles");
+        batchCueFolder = state.getParcelable("batchCueFolder");
+        batchInBackground = state.getBoolean("batchInBackground");
+        outputName = state.getString("outputName");
+        String path = state.getString("pending");
+        if (path != null && new File(path).isFile()) {
+            pending = new File(path);
+            status.setText("Ready to save " + outputName);
         }
-        refresh();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -257,7 +193,7 @@ public final class MainActivity extends Activity {
         progress.setVisibility(busy || pending != null ? View.VISIBLE : View.GONE);
         if (!busy && pending != null) {
             progress.setIndeterminate(false);
-            progress.setProgress(PROGRESS_MAX);
+            progress.setProgress(ProgressText.MAX);
         }
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -381,9 +317,9 @@ public final class MainActivity extends Activity {
                 try {
                     if ("7z".equals(pickedFormat)) {
                         List<Uri> items = selectedFiles(data);
-                        if (!items.isEmpty()) startConversion(items, name(items.get(0)), new TreeMap<>());
+                        if (!items.isEmpty()) startConversion(items, Documents.name(getContentResolver(), items.get(0)), new TreeMap<>());
                     } else if (uri != null) {
-                        startConversion(uri, name(uri), new TreeMap<>());
+                        startConversion(uri, Documents.name(getContentResolver(), uri), new TreeMap<>());
                     }
                 } catch (IOException error) {
                     status.setText(error.getMessage());
@@ -423,47 +359,25 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String name(Uri uri) throws IOException {
-        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) return cursor.getString(0);
-        }
-        throw new IOException("Could not read the selected filename.");
-    }
-
-    private SortedMap<String, Uri> folderEntries(Uri folder, boolean includeDirectories) throws IOException {
-        SortedMap<String, Uri> files = new TreeMap<>();
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder));
-        String[] fields = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
-        try (Cursor cursor = getContentResolver().query(children, fields, null, null, null)) {
-            if (cursor == null) throw new IOException("Could not open the folder.");
-            while (cursor.moveToNext()) {
-                if (includeDirectories || !DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2))) {
-                    files.put(cursor.getString(1), DocumentsContract.buildDocumentUriUsingTree(folder, cursor.getString(0)));
-                }
-            }
-        }
-        return files;
-    }
-
     private void pickCue(Uri folder, boolean multiple) {
         busy = true;
         showUnmeasuredStage("Reading folder.");
         refresh();
         new Thread(() -> {
             try {
-                SortedMap<String, Uri> files = folderEntries(folder, false);
+                SortedMap<String, Uri> files = Documents.children(getContentResolver(), folder, false);
                 String[] cues = files.keySet().stream().filter(file -> file.toLowerCase(Locale.ROOT).endsWith(".cue"))
                     .toArray(String[]::new);
                 runOnUiThread(() -> {
                     busy = false;
                     refresh();
+                    if (isDestroyed()) return;
                     status.setText(cues.length == 0 ? "No CUE files found in this folder." : "Choose CUE files to compress.");
                     if (cues.length == 0) return;
                     AlertDialog.Builder dialog = new AlertDialog.Builder(this);
                     if (multiple) {
                         boolean[] selected = new boolean[cues.length];
-                        java.util.Arrays.fill(selected, true);
+                        Arrays.fill(selected, true);
                         dialog.setTitle("Select CUE files")
                             .setMultiChoiceItems(cues, selected, (d, index, checked) -> selected[index] = checked)
                             .setNegativeButton("Cancel", null)
@@ -491,7 +405,7 @@ public final class MainActivity extends Activity {
     private void startConversion(List<Uri> items, String name, SortedMap<String, Uri> siblings) {
         String format = pickedFormat;
         try {
-            validateInput(format, name);
+            FileNames.validateInput(format, name);
         } catch (IOException error) {
             status.setText(error.getMessage());
             return;
@@ -500,14 +414,23 @@ public final class MainActivity extends Activity {
             status.setText("Choose up to 128 ROMs for one 7z archive.");
             return;
         }
-        outputName = outputFilename(format, items.size() > 1 ? "ROMs" : name);
+        outputName = FileNames.output(format, items.size() > 1 ? "ROMs" : name);
         busy = true;
         showUnmeasuredStage("Preparing " + name + ".");
         refresh();
         new Thread(() -> {
             try {
-                Staged staged = compress(format, items, name, siblings, trackCopy(""), trackCompression(name));
+                RomCompressor.Staged staged = new RomCompressor(getApplicationContext()).compress(format, items, name, siblings,
+                    (file, copied, total) -> showCopy(InputStaging.status(file, copied, total), copied, total),
+                    (pass, passes, done, total) -> showCompression(
+                        ProgressText.status(name, pass, passes, done, total),
+                        ProgressText.barValue(pass, passes, done, total)));
                 runOnUiThread(() -> {
+                    if (isDestroyed()) {
+                        // No screen is left to save or discard this file.
+                        staged.file.delete();
+                        return;
+                    }
                     pending = staged.file;
                     busy = false;
                     if (staged.inputBytes == 0) {
@@ -525,92 +448,19 @@ public final class MainActivity extends Activity {
         }, "rom-encode").start();
     }
 
-    private static void validateInput(String format, String name) throws IOException {
-        if (format == null) throw new IOException("Choose a conversion first.");
-        if (!"chd-cd".equals(format) && !"zip".equals(format) && !"7z".equals(format)
-                && !name.toLowerCase(Locale.ROOT).endsWith(".iso")) {
-            throw new IOException("Choose an ISO for this conversion.");
-        }
-    }
-
-    private static String outputFilename(String format, String name) {
-        int dot = name.lastIndexOf('.');
-        String stem = dot > 0 ? name.substring(0, dot) : name;
-        return stem + "." + (format.startsWith("chd") ? "chd" : format);
-    }
-
-    private static final class Staged {
-        final File file;
-        final long inputBytes;
-
-        Staged(File file, long inputBytes) {
-            this.file = file;
-            this.inputBytes = inputBytes;
-        }
-    }
-
-    private Staged compress(String format, List<Uri> items, String name, SortedMap<String, Uri> siblings,
-            InputStaging.Progress onCopy, CompressionProgress onProgress) throws IOException {
-        boolean cd = "chd-cd".equals(format);
-        boolean sevenz = "7z".equals(format);
-        File folder = Files.createTempDirectory(getCacheDir().toPath(), "rom-input-").toFile();
-        File staged = null;
-        boolean encoded = false;
-        try {
-            File input = sevenz ? folder : localFile(folder, cd || "zip".equals(format) ? name : "source.iso");
-            long before = 0;
-            if (sevenz) {
-                for (Uri item : items) {
-                    String filename = name(item);
-                    File local = localFile(folder, filename);
-                    InputStaging.copy(getContentResolver(), item, local, filename, format, onCopy);
-                    before += local.length();
-                }
-            } else {
-                InputStaging.copy(getContentResolver(), items.get(0), input, name, format, onCopy);
-                before = input.length();
-            }
-            if (cd) {
-                String tracks = cueFiles(input.getAbsolutePath());
-                check(tracks);
-                for (String track : tracks.split("\n")) {
-                    Uri trackUri = siblings.get(track);
-                    if (trackUri == null) throw new IOException("Missing track: " + track);
-                    File local = localFile(folder, track);
-                    InputStaging.copy(getContentResolver(), trackUri, local, track, format, onCopy);
-                    before += local.length();
-                }
-            }
-            staged = File.createTempFile("rom-result-", ".tmp", getCacheDir());
-            if (!staged.delete()) throw new IOException("Could not reserve the output path.");
-            check(encodeRom(format, input.getAbsolutePath(), staged.getAbsolutePath(), onProgress));
-            encoded = true;
-            return new Staged(staged, before);
-        } finally {
-            if (!encoded && staged != null) staged.delete();
-            File[] files = folder.listFiles();
-            if (files != null) for (File file : files) file.delete();
-            folder.delete();
-        }
-    }
-
-    private static void check(String message) throws IOException {
-        if (message.startsWith("error: ")) throw new IOException(message.substring(7));
-    }
-
-    private CompressionProgress trackCompression(String label) {
-        return (pass, passes, done, total) -> runOnUiThread(() -> {
+    private void showCompression(String message, int barValue) {
+        runOnUiThread(() -> {
             progress.setIndeterminate(false);
-            progress.setProgress(progressValue(pass, passes, done, total));
-            status.setText(compressionStatus(label, pass, passes, done, total));
+            progress.setProgress(barValue);
+            status.setText(message);
         });
     }
 
-    private InputStaging.Progress trackCopy(String prefix) {
-        return (name, copied, total) -> runOnUiThread(() -> {
+    private void showCopy(String message, long copied, long total) {
+        runOnUiThread(() -> {
             progress.setIndeterminate(total <= 0);
             if (total > 0) progress.setProgress(InputStaging.barValue(copied, total));
-            status.setText(prefix + InputStaging.status(name, copied, total));
+            status.setText(message);
         });
     }
 
@@ -629,89 +479,39 @@ public final class MainActivity extends Activity {
                     : "Background batch started. Enable AutoComp notifications to see progress.");
                 batchInBackground = false;
             } catch (Exception error) {
-                status.setText(errorMessage(error));
+                status.setText(ProgressText.error(error));
             }
             return;
         }
         busy = true;
         showUnmeasuredStage("Preparing batch.");
         refresh();
+        BatchRunner runner = new BatchRunner(getApplicationContext(), new BatchRunner.Listener() {
+            @Override public void onStage(String message) { runOnUiThread(() -> showUnmeasuredStage(message)); }
+            @Override public void onCopy(String message, long copied, long total) { showCopy(message, copied, total); }
+            @Override public void onCompress(String message, int barValue) { showCompression(message, barValue); }
+        });
         new Thread(() -> {
             try {
-                SortedMap<String, Uri> siblings = cueFolder == null ? new TreeMap<>() : folderEntries(cueFolder, false);
-                Set<String> usedNames = new HashSet<>();
-                for (String existing : folderEntries(destination, true).keySet()) {
-                    usedNames.add(existing.toLowerCase(Locale.ROOT));
-                }
-                Uri outputFolder = DocumentsContract.buildDocumentUriUsingTree(destination,
-                    DocumentsContract.getTreeDocumentId(destination));
-                int saved = 0;
-                List<String> failures = new ArrayList<>();
-                for (int i = 0; i < items.size(); i++) {
-                    Uri item = items.get(i);
-                    int number = i + 1;
-                    String label = "File " + number;
-                    File staged = null;
-                    try {
-                        String name = name(item);
-                        label = name;
-                        validateInput(format, name);
-                        String step = number + " of " + items.size() + " · " + name;
-                        runOnUiThread(() -> showUnmeasuredStage("Preparing " + step));
-                        staged = compress(format, Collections.singletonList(item), name, siblings,
-                            trackCopy(number + " of " + items.size() + " · "), trackCompression(step)).file;
-                        runOnUiThread(() -> showUnmeasuredStage("Saving " + step));
-                        String output = reserveName(outputFilename(format, name), usedNames);
-                        Uri created = DocumentsContract.createDocument(getContentResolver(), outputFolder,
-                            "application/octet-stream", output);
-                        if (created == null) throw new IOException("The storage provider could not create the output.");
-                        try {
-                            writeOutput(staged, created);
-                        } catch (Exception error) {
-                            deleteDocument(created);
-                            throw error;
-                        }
-                        saved++;
-                    } catch (Exception error) {
-                        if (failures.size() < 10) failures.add(label + " — " + errorMessage(error));
-                    } finally {
-                        if (staged != null) staged.delete();
-                    }
-                }
-                int complete = saved;
-                runOnUiThread(() -> {
-                    finishWork();
-                    int failed = items.size() - complete;
-                    status.setText("Saved " + complete + " of " + items.size() + " files."
-                        + (failed == 0 ? "" : " " + failed + " failed."));
-                    if (failed > 0) {
-                        String details = String.join("\n\n", failures);
-                        if (failed > failures.size()) details += "\n\n" + (failed - failures.size()) + " more failed.";
-                        UiStyle.showDialog(new AlertDialog.Builder(this).setTitle("Batch results")
-                            .setMessage(details).setPositiveButton("OK", null));
-                    }
-                });
+                BatchRunner.Result result = runner.run(format, items, cueFolder, destination);
+                runOnUiThread(() -> showBatchResult(result, items.size()));
             } catch (Exception error) {
                 fail(error);
             }
         }, "rom-batch").start();
     }
 
-    private static String reserveName(String name, Set<String> used) {
-        int extension = name.lastIndexOf('.');
-        String candidate = name;
-        for (int suffix = 2; !used.add(candidate.toLowerCase(Locale.ROOT)); suffix++) {
-            candidate = name.substring(0, extension) + " (" + suffix + ")" + name.substring(extension);
-        }
-        return candidate;
-    }
-
-    private static File localFile(File folder, String name) throws IOException {
-        if (name.isEmpty() || ".".equals(name) || "..".equals(name)
-                || name.indexOf('/') >= 0 || name.indexOf(92) >= 0) {
-            throw new IOException("Unsupported filename: " + name);
-        }
-        return new File(folder, name);
+    private void showBatchResult(BatchRunner.Result result, int count) {
+        finishWork();
+        status.setText("Saved " + result.saved + " of " + count + " files."
+            + (result.failed == 0 ? "" : " " + result.failed + " failed."));
+        // A dialog needs a live window, and the user can close this screen during a batch.
+        if (result.failed == 0 || isDestroyed()) return;
+        String details = String.join("\n\n", result.failures);
+        int unlisted = result.failed - result.failures.size();
+        if (unlisted > 0) details += "\n\n" + unlisted + " more failed.";
+        UiStyle.showDialog(new AlertDialog.Builder(this).setTitle("Batch results")
+            .setMessage(details).setPositiveButton("OK", null));
     }
 
     private void saveTo(Uri uri) {
@@ -721,7 +521,7 @@ public final class MainActivity extends Activity {
         refresh();
         new Thread(() -> {
             try {
-                writeOutput(file, uri);
+                Documents.write(getContentResolver(), file, uri);
                 file.delete();
                 runOnUiThread(() -> {
                     pending = null;
@@ -730,27 +530,10 @@ public final class MainActivity extends Activity {
                     refresh();
                 });
             } catch (Exception error) {
-                deleteDocument(uri);
+                Documents.deleteQuietly(getContentResolver(), uri);
                 fail(error);
             }
         }, "rom-save").start();
-    }
-
-    private void writeOutput(File file, Uri uri) throws IOException {
-        ContentResolver resolver = getContentResolver();
-        try (OutputStream stream = resolver.openOutputStream(uri, "wt")) {
-            if (stream == null) throw new IOException("The storage provider could not write the file.");
-            Files.copy(file.toPath(), stream);
-            stream.flush();
-        }
-    }
-
-    private void deleteDocument(Uri uri) {
-        try {
-            DocumentsContract.deleteDocument(getContentResolver(), uri);
-        } catch (Exception ignored) {
-            // Some providers allow writing but do not allow deleting failed outputs.
-        }
     }
 
     private void finishWork() {
@@ -759,14 +542,10 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
-    private static String errorMessage(Exception error) {
-        return error.getMessage() == null ? error.toString() : error.getMessage();
-    }
-
     private void fail(Exception error) {
         runOnUiThread(() -> {
             finishWork();
-            status.setText(errorMessage(error));
+            status.setText(ProgressText.error(error));
         });
     }
 }

@@ -31,12 +31,12 @@ public final class DirectReadProbe extends Instrumentation {
     private static final String AUTHORITY = "com.romcomp.directreadprobe.fixtures";
     private static final int PREFIX_SIZE = 256 * 1024;
     private static final int SLICE_START = 32;
-    private static final MainActivity.CompressionProgress NO_PROGRESS = (pass, passes, done, total) -> {};
+    private static final NativeEncoder.Progress NO_PROGRESS = (pass, passes, done, total) -> {};
     private static final InputStaging.Progress NO_COPY_PROGRESS = (name, copied, total) -> {};
 
     static { System.loadLibrary("rom_compressor"); }
 
-    private static native String encodeDescriptor(int fd, String output, MainActivity.CompressionProgress progress);
+    private static native String encodeDescriptor(int fd, String output, NativeEncoder.Progress progress);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -76,13 +76,13 @@ public final class DirectReadProbe extends Instrumentation {
                     try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri(name), "r")) {
                         if (!isWholeSeekableFile(asset)) throw new AssertionError("Expected a direct descriptor");
                         preparation = elapsed(started);
-                        check(encodeDescriptor(asset.getParcelFileDescriptor().getFd(), output.getPath(), NO_PROGRESS));
+                        NativeEncoder.check(encodeDescriptor(asset.getParcelFileDescriptor().getFd(), output.getPath(), NO_PROGRESS));
                     }
                 } else {
                     try {
                         InputStaging.copy(resolver, uri(name), copy, name, "rvz", NO_COPY_PROGRESS);
                         preparation = elapsed(started);
-                        check(MainActivity.encodeRom("rvz", copy.getPath(), output.getPath(), NO_PROGRESS));
+                        NativeEncoder.encode("rvz", copy, output, NO_PROGRESS);
                     } finally {
                         Files.deleteIfExists(copy.toPath());
                     }
@@ -110,7 +110,7 @@ public final class DirectReadProbe extends Instrumentation {
             }
             File output = new File(files, name + "-fallback.rvz");
             Files.deleteIfExists(output.toPath());
-            check(MainActivity.encodeRom("rvz", copy.getPath(), output.getPath(), NO_PROGRESS));
+            NativeEncoder.encode("rvz", copy, output, NO_PROGRESS);
             log(name + " fallback_sha256=" + digest(output));
         } finally {
             Files.deleteIfExists(copy.toPath());
@@ -186,10 +186,6 @@ public final class DirectReadProbe extends Instrumentation {
 
     private static Uri uri(String name) {
         return Uri.parse("content://" + AUTHORITY + "/" + name);
-    }
-
-    private static void check(String result) throws IOException {
-        if (!result.isEmpty()) throw new IOException(result);
     }
 
     private void log(String message) {

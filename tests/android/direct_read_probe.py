@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-from roundtrip import decode_rvz
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from roundtrip import decode_rvz  # noqa: E402
 
 
 PACKAGE = "com.romcomp.directreadprobe"
@@ -53,7 +55,7 @@ def run(args):
                     output = exported(filename)
                     sha = hashlib.sha256(output).hexdigest()
                     if not re.search(fr"{name} {method} {trial} .*sha256={sha}", transcript):
-                        raise AssertionError(f"{filename} does not match the hash reported on Thor")
+                        raise AssertionError(f"{filename} does not match the hash reported on the device")
                     hashes.add(sha)
                     if len(hashes) != 1:
                         raise AssertionError(f"The compressed files differ for {name}")
