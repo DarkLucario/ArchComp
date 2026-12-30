@@ -43,7 +43,13 @@ Android SDK platform 36, build-tools 36.0.0, NDK 27.2.12479018, a JDK, Python 3,
 This writes `build/AutoComp.apk`. The script signs it with a debug key that it creates at
 `build/debug.keystore`. Android accepts an update only if it is signed with the same key.
 
-`release/` holds the 0.4.0 APK, which predates the 0.4.1 changes in the [changelog](CHANGELOG.md).
+The built v0.1 app is [`release/v0.1/AutoComp-0.1.0.apk`](release/v0.1/AutoComp-0.1.0.apk).
+
+## Compression results
+
+The [v0.1 datasheet](release/v0.1/DATASHEET.md) compares each format with its usual tool. ArchComp makes smaller
+DVD CHD, unpadded RVZ and ZIP files. CD CHD files, and RVZ files of discs with padding, are larger than those from
+`chdman` and Dolphin.
 
 ## Limits
 
@@ -61,7 +67,8 @@ This writes `build/AutoComp.apk`. The script signs it with a debug key that it c
 | `src/output.rs`, `progress.rs`, `workers.rs`, `deflate.rs` | Infrastructure shared by the encoders |
 | `src/android.rs` | JNI entry points, matched by `NativeEncoder.java` |
 | `android/java/` | App code; `MainActivity` and `RomsBatchService` share `BatchRunner` and `RomCompressor` |
-| `tests/` | CLI regression tests, an independent decoder, and on-device benchmarks in `android/` |
+| `tests/` | CLI regression tests, an independent decoder, a comparison with standard tools, and on-device benchmarks in `android/` |
+| `release/` | Built app, checksums and datasheet for each release |
 | `vendor/` | Vendored crates and [how they differ from upstream](vendor/README.md) |
 | `docs/` | [Compression design and measurements](docs/compression-findings.md) |
 

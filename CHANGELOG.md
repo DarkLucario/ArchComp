@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.4.1 (unreleased)
+## 0.1.0
+
+First numbered release. The version restarts at 0.1.0 and replaces the earlier 0.4.0 test build.
 
 ### Fixed
 
@@ -16,7 +18,3 @@
 ### Changed
 
 - Encoders, shared infrastructure and app classes are split into separate files. Output bytes are unchanged.
-
-## 0.4.0
-
-- First published release.

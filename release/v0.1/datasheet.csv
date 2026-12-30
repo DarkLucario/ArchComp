@@ -1,0 +1,9 @@
+format,sample,uncompressed,standard_default,standard_strongest,archcomp,archcomp_vs_default_percent,archcomp_vs_strongest_percent
+cso,PSP disc,4194304,1453518,1435884,1436664,-1.16,+0.05
+chd-cd,CD data track,19267584,5672824,5222727,7987936,+40.81,+52.95
+chd-cd,CD audio track,10584000,5737570,5728618,8825585,+53.82,+54.06
+chd-dvd,DVD disc,67108864,21130758,15162284,15177120,-28.18,+0.10
+rvz,GameCube disc without padding,33587200,11653220,8944032,8589778,-26.29,-3.96
+rvz,"GameCube disc, one third padding",50364416,11690124,8980152,25368750,+117.01,+182.50
+zip,Cartridge ROM,4194304,1739642,1633075,1622969,-6.71,-0.62
+7z,Four ROM revisions,16777216,2063724,2061635,2061257,-0.12,-0.02
