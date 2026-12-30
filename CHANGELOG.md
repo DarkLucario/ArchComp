@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Restored the ArchComp name and original black folder icon with a white zipper on a white background.
+
 ## 0.2.0
 
 ### Added

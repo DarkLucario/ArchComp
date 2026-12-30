@@ -463,7 +463,7 @@ public final class MainActivity extends Activity {
                 RomsBatchService.start(this, format, items, cueFolder, destination);
                 status.setText(getSystemService(NotificationManager.class).areNotificationsEnabled()
                     ? "Background batch started. See notifications for progress."
-                    : "Background batch started. Enable AutoComp notifications to see progress.");
+                    : "Background batch started. Enable ArchComp notifications to see progress.");
                 batchInBackground = false;
             } catch (Exception error) {
                 status.setText(ProgressText.error(error));

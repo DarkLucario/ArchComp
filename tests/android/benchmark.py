@@ -1,4 +1,4 @@
-"""Benchmark two Android AutoComp CLI builds and independently decode every result."""
+"""Benchmark two Android ArchComp CLI builds and independently decode every result."""
 
 import argparse
 import hashlib
@@ -93,7 +93,7 @@ def benchmark(args):
         return subprocess.run(["adb", "-s", args.serial, *map(str, command)], check=True,
                               capture_output=True, text=True)
 
-    remote = "/data/local/tmp/autocomp-compare-" + uuid.uuid4().hex
+    remote = "/data/local/tmp/archcomp-compare-" + uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         source = work / "fixtures"

@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.romcomp.directreadprobe">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
-    <application android:label="AutoComp direct read probe" android:debuggable="true"
+    <application android:label="ArchComp direct read probe" android:debuggable="true"
         android:allowBackup="false" android:extractNativeLibs="false">
         <provider android:name="com.romcomp.app.DirectReadProbe$FixtureProvider"
             android:authorities="com.romcomp.directreadprobe.fixtures" android:exported="false" />

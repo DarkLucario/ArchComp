@@ -1,6 +1,6 @@
 [package]
 name = "rom-compressor"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Lossless ROM and disc-image compressor for CSO, CHD, RVZ, ZIP and 7z"
 license = "MIT"

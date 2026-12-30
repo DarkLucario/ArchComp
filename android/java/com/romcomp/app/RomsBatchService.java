@@ -93,7 +93,7 @@ public final class RomsBatchService extends Service {
 
     private Notification.Builder notificationBuilder(String message, boolean ongoing) {
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("AutoComp batch compression")
+            .setContentTitle("ArchComp batch compression")
             .setContentText(message)
             .setStyle(new Notification.BigTextStyle().bigText(message))
             .setOngoing(ongoing)

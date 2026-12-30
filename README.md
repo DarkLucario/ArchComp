@@ -1,6 +1,6 @@
-# AutoComp
+# ArchComp
 
-AutoComp losslessly compresses ROMs and disc images into formats that emulators can read directly.
+ArchComp losslessly compresses ROMs and disc images into formats that emulators can read directly.
 It has an Android app and a command-line tool, both built on the same Rust encoders.
 
 | Input | Output | CLI format |
@@ -40,10 +40,12 @@ Android SDK platform 36, build-tools 36.0.0, NDK 27.2.12479018, a JDK, Python 3,
 ./build.ps1
 ```
 
-This writes `build/AutoComp.apk`. The script signs it with a debug key that it creates at
+This writes `build/ArchComp.apk`. The script signs it with a debug key that it creates at
 `build/debug.keystore`. Android accepts an update only if it is signed with the same key.
 
-The built v0.2 app is [`release/v0.2/AutoComp-0.2.0.apk`](release/v0.2/AutoComp-0.2.0.apk).
+The built v0.2.1 app is [`release/v0.2.1/ArchComp-0.2.1.apk`](release/v0.2.1/ArchComp-0.2.1.apk).
+
+**Installation:** v0.2.1 uses a different signing key. Android cannot install it over v0.1 or v0.2. Keep your current installation if you need to preserve app data.
 
 ## Compression results
 

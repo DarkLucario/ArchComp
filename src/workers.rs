@@ -24,7 +24,7 @@ fn pool() -> io::Result<&'static Pool> {
         let jobs = Arc::new(Mutex::new(jobs));
         for index in 0..size {
             let jobs = Arc::clone(&jobs);
-            thread::Builder::new().name(format!("autocomp-{}", index + 1)).spawn(move || loop {
+            thread::Builder::new().name(format!("archcomp-{}", index + 1)).spawn(move || loop {
                 let next = jobs.lock().unwrap().recv();
                 match next {
                     Ok(job) => {

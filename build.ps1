@@ -31,14 +31,14 @@ $manifest = 'android\AndroidManifest.xml'
 $sources = @(Get-ChildItem -LiteralPath 'android\java' -Filter '*.java' -File -Recurse | ForEach-Object FullName)
 $target = Join-Path $PSScriptRoot 'target'
 $cargoArgs = @()
-$apkName = 'AutoComp.apk'
+$apkName = 'ArchComp.apk'
 if ($DirectReadProbe) {
     $work = Join-Path $work 'direct-read-probe'
     $target = Join-Path $work 'target'
     $manifest = 'tests\android\direct_read\AndroidManifest.xml'
     $sources += 'tests\android\direct_read\DirectReadProbe.java'
     $cargoArgs += @('--features', 'direct-read-probe')
-    $apkName = 'AutoComp-DirectReadProbe.apk'
+    $apkName = 'ArchComp-DirectReadProbe.apk'
 }
 $classes = Join-Path $work 'classes'
 $dex = Join-Path $work 'dex'
