@@ -47,9 +47,22 @@ The built v0.2 app is [`release/v0.2/AutoComp-0.2.0.apk`](release/v0.2/AutoComp-
 
 ## Compression results
 
-The [v0.2 datasheet](release/v0.2/DATASHEET.md) compares each format with its usual tool. On its samples, every format
-is smaller than the strongest settings tested, by 0.03% to 3.3%, and CSO and ZIP compress 7 to 8 times faster than in
-v0.1.
+v0.2 against the strongest settings tested of each format's standard tool, on the same samples and machine:
+
+| Format | Sample | Tool | Standard size | v0.2 size | Size change | Standard time | v0.2 time | Speed | Decoded correctly |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| CSO | PSP disc | maxcso | 1,435,884 | 1,434,123 | −0.12% | 23.45 s | 2.87 s | 8.2× faster | Both |
+| CHD (CD) | CD data track | chdman | 5,222,727 | 5,050,852 | −3.29% | 2.19 s | 1.45 s | 1.5× faster | Both |
+| CHD (CD) | CD audio track | chdman | 5,728,618 | 5,726,886 | −0.03% | 0.60 s | 0.87 s | 1.4× slower | Both |
+| CHD (DVD) | DVD disc | chdman | 15,162,284 | 14,773,071 | −2.57% | 6.30 s | 3.48 s | 1.8× faster | Both |
+| RVZ | GameCube disc without padding | Dolphin | 8,944,032 | 8,666,466 | −3.10% | 3.45 s | 4.62 s | 1.3× slower | Both |
+| RVZ | GameCube disc, one third padding | Dolphin | 8,980,152 | 8,702,277 | −3.09% | 3.65 s | 4.67 s | 1.3× slower | Both |
+| ZIP | Cartridge ROM | 7-Zip | 1,633,075 | 1,620,669 | −0.76% | 7.59 s | 4.64 s | 1.6× faster | Both |
+| 7z | Four ROM revisions | 7-Zip | 2,061,636 | 2,055,649 | −0.29% | 2.29 s | 5.98 s | 2.6× slower | Both |
+
+Sizes are in bytes. The samples are generated, not real games, and small gaps in the single-run times mean little. The
+[v0.2 datasheet](release/v0.2/DATASHEET.md) has the method, and the tools' usual settings, which are often much faster
+but give larger files.
 
 ## Limits
 

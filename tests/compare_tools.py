@@ -1,10 +1,9 @@
-"""Compare output sizes with the usual tool for each format, and check that every file decodes.
+"""Compare output sizes and times with the usual tool for each format, and check that every file decodes.
 
-Usage: python tests/compare_tools.py --cli CLI --previous CLI --payload FILE --report CSV [--baseline CSV]
+Usage: python tests/compare_tools.py --cli CLI --previous CLI --payload FILE --report CSV
 
 The payload supplies realistic program data. The published table uses the uncompressed
 node-v22.11.0-linux-x64.tar from nodejs.org. Needs numpy, chdman, maxcso, dolphin-tool, 7z and zip.
---baseline takes the standard tools' sizes from an earlier report instead of running them again.
 """
 
 import argparse
@@ -16,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -215,39 +213,20 @@ def size_of(path):
     return sum(file.stat().st_size for file in path.iterdir()) if path.is_dir() else path.stat().st_size
 
 
-def standard_sizes(root, baseline):
-    """Return the usual and strongest sizes for each sample."""
-    if baseline:
-        with baseline.open(newline="") as file:
-            return {row["sample"]: (int(row["uncompressed"]), int(row["standard_default"]),
-                                    int(row["standard_strongest"])) for row in csv.DictReader(file)}
-    with ThreadPoolExecutor(3) as pool:
-        pending = {case[1]: [pool.submit(measure, root, case, column, command)
-                             for column, command in zip(("default", "strongest"), case[4:])] for case in cases()}
-        return {case[1]: (sum(size_of(root / file) for file in case[3]),
-                          *(future.result()[0] for future in pending[case[1]])) for case in cases()}
-
-
 def main(args):
     table = []
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         make_fixtures(root, args.payload.read_bytes())
-        standard = standard_sizes(root, args.baseline)
         for case in cases():
-            size, default, strongest = standard[case[1]]
-            assert size == sum(size_of(root / file) for file in case[3]), "The baseline used another payload."
-            row = {"format": case[0], "sample": case[1], "uncompressed": size,
-                   "standard_default": default, "standard_strongest": strongest}
-            # One at a time, because each build uses every core.
+            commands = {"standard_default": case[4], "standard_strongest": case[5]}
             for column, cli in (("previous", args.previous), ("archcomp", args.cli)):
-                command = [str(cli.resolve()), case[0], "{i}", "{o}"]
-                row[column], row[f"{column}_seconds"] = measure(root, case, column, command)
-            for other in ("default", "strongest"):
-                row[f"vs_{other}_percent"] = f"{100 * (row['archcomp'] / row[f'standard_{other}'] - 1):+.2f}"
-            row["speedup"] = f"{row['previous_seconds'] / row['archcomp_seconds']:.1f}"
-            for column in ("previous_seconds", "archcomp_seconds"):
-                row[column] = f"{row[column]:.2f}"
+                commands[column] = [str(cli.resolve()), case[0], "{i}", "{o}"]
+            # One at a time, because most tools use every core.
+            results = {column: measure(root, case, column, command) for column, command in commands.items()}
+            row = {"format": case[0], "sample": case[1], "uncompressed": sum(size_of(root / file) for file in case[3])}
+            row.update({f"{column}_bytes": size for column, (size, _) in results.items()})
+            row.update({f"{column}_seconds": f"{seconds:.2f}" for column, (_, seconds) in results.items()})
             table.append(row)
             print(row, flush=True)
     with args.report.open("w", newline="") as file:
@@ -262,5 +241,4 @@ if __name__ == "__main__":
     parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--baseline", type=Path)
     main(parser.parse_args())

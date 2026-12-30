@@ -1,9 +1,9 @@
-format,sample,uncompressed,standard_default,standard_strongest,previous,previous_seconds,archcomp,archcomp_seconds,vs_default_percent,vs_strongest_percent,speedup
-cso,PSP disc,4194304,1453518,1435884,1436664,23.28,1434123,2.82,-1.33,-0.12,8.3
-chd-cd,CD data track,19267584,5672824,5222727,7987936,3.39,5050852,1.52,-10.96,-3.29,2.2
-chd-cd,CD audio track,10584000,5737570,5728618,8825585,0.81,5726886,0.83,-0.19,-0.03,1.0
-chd-dvd,DVD disc,67108864,21130758,15162284,15177120,5.84,14773071,3.53,-30.09,-2.57,1.7
-rvz,GameCube disc without padding,33587200,11653220,8944032,8589778,11.24,8666466,5.02,-25.63,-3.10,2.2
-rvz,"GameCube disc, one third padding",50364416,11690124,8980152,25368750,11.22,8702277,4.78,-25.56,-3.09,2.3
-zip,Cartridge ROM,4194304,1739642,1633075,1622969,33.42,1620669,4.66,-6.84,-0.76,7.2
-7z,Four ROM revisions,16777216,2063724,2061635,2061246,8.54,2055649,5.99,-0.39,-0.29,1.4
+format,sample,uncompressed,standard_default_bytes,standard_strongest_bytes,previous_bytes,archcomp_bytes,standard_default_seconds,standard_strongest_seconds,previous_seconds,archcomp_seconds
+cso,PSP disc,4194304,1453518,1435884,1436664,1434123,0.08,23.45,23.65,2.87
+chd-cd,CD data track,19267584,5672824,5222727,7987936,5050852,1.89,2.19,3.26,1.45
+chd-cd,CD audio track,10584000,5737570,5728618,8825585,5726886,0.46,0.60,0.85,0.87
+chd-dvd,DVD disc,67108864,21130758,15162284,15177120,14773071,4.76,6.30,5.36,3.48
+rvz,GameCube disc without padding,33587200,11653220,8944032,8589778,8666466,0.18,3.45,10.75,4.62
+rvz,"GameCube disc, one third padding",50364416,11690124,8980152,25368750,8702277,0.14,3.65,10.85,4.67
+zip,Cartridge ROM,4194304,1739642,1633075,1622969,1620669,0.21,7.59,35.33,4.64
+7z,Four ROM revisions,16777216,2063725,2061636,2061256,2055649,1.83,2.29,8.06,5.98
